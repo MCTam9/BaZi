@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import math
+import random
 import sqlite3
+from datetime import date, timedelta
 from typing import Any
 
 from .calendar_engine import calculate_natal_chart, calculate_transit_pillars
 from .db import get_profile
-from .elemental_engine import analyze_elemental_mechanics, compare_schools_analysis
+from .elemental_engine import analyze_elemental_mechanics
 from .wuyun_liuqi import calculate_wuyun_liuqi
 
 ALL_SCHOOLS = (
@@ -32,7 +35,6 @@ def _match_school_hits(
     event: dict[str, Any],
     mech: dict[str, Any],
     wuyun: dict[str, Any],
-    comp: dict[str, Any],
 ) -> list[str]:
     """判断单条真实历史验案被哪些流派的确定性指标所命中预警。"""
     text = f"{event['title']} {event['category']} {event['description']} {' '.join(json.loads(event['tags_json']))}"
@@ -93,11 +95,37 @@ def _match_school_hits(
     return hits
 
 
+CONTROL_DATE_COUNT = 120
+MIN_EVENTS_FOR_RANKING = 5
+MIN_LIFT_POINTS = 10.0
+
+
+def _control_dates(event_dates: list[str], count: int = CONTROL_DATE_COUNT) -> list[str]:
+    """在验案所处年代前后各 3 年内取固定种子的随机对照日，避开验案当日，保证结果可复现。"""
+    days = [date.fromisoformat(d[:10]) for d in event_dates]
+    start = min(days) - timedelta(days=3 * 365)
+    span = (max(days) + timedelta(days=3 * 365) - start).days
+    excluded = set(days)
+    pool = [start + timedelta(days=i) for i in range(span + 1)]
+    pool = [d for d in pool if d not in excluded]
+    return [d.isoformat() for d in sorted(random.Random(20260101).sample(pool, min(count, len(pool))))]
+
+
+def _chance_probability(hits: int, total: int, base: float) -> float:
+    """若该流派只有基线命中能力，偶然得到至少 hits 次命中的二项概率。"""
+    return round(
+        sum(math.comb(total, k) * base**k * (1.0 - base) ** (total - k) for k in range(hits, total + 1)), 3
+    )
+
+
 def calibrate_schools_for_profile(
     conn: sqlite3.Connection,
     profile_name: str,
 ) -> dict[str, Any]:
-    """根据命主已积累的真实历史验案，统计 8 大流派预警的历史吻合度（绝不屏蔽异议流派）。"""
+    """
+    统计 8 大流派在真实验案日的命中率，并与随机对照日的命中率相减得到「超出基线」。
+    几乎天天报警的流派基线很高，不会因此排到前面；绝不屏蔽异议流派。
+    """
     prof = get_profile(conn, profile_name)
     if not prof:
         return {"错误": f"未找到命主“{profile_name}”。"}
@@ -126,51 +154,68 @@ def calibrate_schools_for_profile(
         zi_sect=prof.get("zi_sect") or "23点换日",
     )
 
-    school_hits: dict[str, list[str]] = {s: [] for s in ALL_SCHOOLS}
-    for r in rows:
-        ev = dict(r)
-        transit = calculate_transit_pillars(natal, ev["event_date"])
-        wuyun = calculate_wuyun_liuqi(ev["event_date"])
-        mech = analyze_elemental_mechanics(natal, transit, wuyun)
-        comp = compare_schools_analysis(natal, transit, wuyun, mech)
-        matched = _match_school_hits(ev, mech, wuyun, comp)
-        for s in matched:
-            school_hits[s].append(f"{ev['event_date']} {ev['title']}")
+    def _day_state(day: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        transit = calculate_transit_pillars(natal, day)
+        wuyun = calculate_wuyun_liuqi(day)
+        return analyze_elemental_mechanics(natal, transit, wuyun), wuyun
 
-    ranking = []
+    events = [dict(r) for r in rows]
+    controls = [_day_state(d) for d in _control_dates([ev["event_date"] for ev in events])]
+
+    school_hits: dict[str, list[str]] = {s: [] for s in ALL_SCHOOLS}
+    control_hits: dict[str, int] = {s: 0 for s in ALL_SCHOOLS}
+    for ev in events:
+        for s in _match_school_hits(ev, *_day_state(ev["event_date"])):
+            school_hits[s].append(f"{ev['event_date']} {ev['title']}")
+        # 同一事件描述放到随机日期上，得到该流派“无论哪天都会命中”的基线
+        for mech, wuyun in controls:
+            for s in _match_school_hits(ev, mech, wuyun):
+                control_hits[s] += 1
+
+    stats = []
     for s in ALL_SCHOOLS:
         cnt = len(school_hits[s])
         rate = round(cnt / total * 100.0, 1)
-        ranking.append(
+        base = control_hits[s] / (total * len(controls))
+        base_rate = round(base * 100.0, 1)
+        stats.append(
             {
                 "流派": s,
                 "命中验案数": cnt,
                 "吻合率": f"{rate}%",
-                "吻合率数值": rate,
+                "随机日基线": f"{base_rate}%",
+                "超出基线": round(rate - base_rate, 1),
+                "偶然概率": _chance_probability(cnt, total, base),
                 "代表应验": school_hits[s][:4],
             }
         )
-    ranking.sort(key=lambda x: (-x["吻合率数值"], x["流派"]))
+    enough = total >= MIN_EVENTS_FOR_RANKING
+    ranking = sorted(stats, key=lambda x: (-x["超出基线"], x["流派"])) if enough else []
 
-    if total < 5:
-        stage = "初步积累期（建议攒至 5–15 条提高统计稳定度）"
+    if not enough:
+        stage = "初步积累期（不足 5 条，仅列统计、不作排行）"
     elif total < 15:
         stage = "参考校准期"
     else:
         stage = "稳定统计期"
 
-    top_schools = [r["流派"] for r in ranking[:3] if r["命中验案数"] > 0]
-    conclusion = (
-        f"基于 {total} 条历史验案，目前与「{profile_name}」实证记录吻合度最高的视角为：{'、'.join(top_schools)}。"
-        "推演时可提高上述流派的观察权重，但仍保留其余流派并列对照以防盲区。"
-        if top_schools
-        else f"已扫描 {total} 条验案，暂未形成高权重单一流派集中命中，建议补充更具体的身体症状与事件类别标签。"
-    )
+    top_schools = [r["流派"] for r in ranking[:3] if r["超出基线"] >= MIN_LIFT_POINTS]
+    if not enough:
+        conclusion = f"目前仅 {total} 条验案，样本不足，暂不给出流派排行；请继续积累至 {MIN_EVENTS_FOR_RANKING} 条以上。"
+    elif top_schools:
+        conclusion = (
+            f"基于 {total} 条历史验案，相对随机日期命中率提升最明显的视角为：{'、'.join(top_schools)}。"
+            "请结合「偶然概率」判断可信度（越小越不像巧合），并保留其余流派并列对照以防盲区。"
+        )
+    else:
+        conclusion = f"已扫描 {total} 条验案，各流派命中率均未明显高于随机日期，暂无依据偏重任何一派。"
 
     return {
         "命主": profile_name,
         "历史验案总数": total,
         "置信阶段": stage,
+        "对照随机日数": len(controls),
         "各流派历史吻合度排行": ranking,
+        **({} if enough else {"各流派统计（样本不足，不排名）": stats}),
         "个性化校准结论": conclusion,
     }

@@ -61,10 +61,36 @@ def _compute_element_scores(pillars: list[dict[str, Any]]) -> dict[str, float]:
     return {el: round(val, 2) for el, val in scores.items()}
 
 
+def _to_ratios(scores: dict[str, float]) -> dict[str, float]:
+    total = sum(scores.values()) or 1.0
+    return {el: round(val / total * 100, 1) for el, val in scores.items()}
+
+
+def _day_master_strength(ratios: dict[str, float], dm_el: str) -> dict[str, str]:
+    """按印比（生扶）与克泄耗占比给出日主旺衰态势。"""
+    support_pct = round(ratios[dm_el] + ratios[GENERATED_BY[dm_el]], 1)
+    if support_pct >= 58.0:
+        verdict = "日主偏旺（印比势强，宜克泄耗或顺势流通）"
+    elif support_pct <= 36.0:
+        verdict = "日主偏弱（克泄耗重，宜印比扶身或通关化煞）"
+    else:
+        verdict = "日主中和（重在格局清浊、调候与做功效率）"
+    return {
+        "生扶占比": f"{support_pct}%",
+        "克泄耗占比": f"{round(100.0 - support_pct, 1)}%",
+        "态势": verdict,
+    }
+
+
+# 原局四柱的气候权重之和（月柱2.5 + 日柱1.5 + 年柱、时柱各1.0），阈值均以此为基准
+_NATAL_CLIMATE_WEIGHT = 6.0
+
+
 def _compute_climate(pillars: list[dict[str, Any]]) -> dict[str, Any]:
-    """评估命局与岁运的寒热燥湿（调候状态）。"""
+    """评估命局与岁运的寒热燥湿（调候状态）；分值按柱权重归一，加入岁运柱不会虚增幅度。"""
     temp_score = 0.0
     moisture_score = 0.0
+    total_weight = 0.0
 
     for p in pillars:
         name = p["柱名"]
@@ -72,6 +98,7 @@ def _compute_climate(pillars: list[dict[str, Any]]) -> dict[str, Any]:
         stem = p["天干"]
         weight = 2.5 if name == "月柱" else (1.5 if name in ("大运", "流年", "日柱") else 1.0)
 
+        total_weight += weight
         b_info = BRANCH_INFO[branch]
         temp_score += b_info["temp"] * weight
         moisture_score += b_info["moisture"] * weight
@@ -84,6 +111,10 @@ def _compute_climate(pillars: list[dict[str, Any]]) -> dict[str, Any]:
         elif s_el == "水":
             temp_score -= 0.8 * weight
             moisture_score += 0.6 * weight
+
+    if total_weight:
+        temp_score *= _NATAL_CLIMATE_WEIGHT / total_weight
+        moisture_score *= _NATAL_CLIMATE_WEIGHT / total_weight
 
     if temp_score >= 4.0:
         temp_label = "偏热炎燥"
@@ -287,8 +318,8 @@ def analyze_elemental_mechanics(
     natal_scores = _compute_element_scores(natal_pillars)
     combined_scores = _compute_element_scores(combined_pillars)
 
-    total = sum(combined_scores.values()) or 1.0
-    ratios = {el: round(val / total * 100, 1) for el, val in combined_scores.items()}
+    natal_ratios = _to_ratios(natal_scores)
+    ratios = _to_ratios(combined_scores)
 
     # 判定过旺（>=28%）、偏弱（<=12%）、极缺（<=6%）
     strong_elements = [el for el, pct in ratios.items() if pct >= 28.0]
@@ -398,33 +429,24 @@ def analyze_elemental_mechanics(
                 )
                 mechanisms.append(f"{el}克{target}")
 
-    # 7. 日主生克帮扶态势（旺衰参考）
+    # 7. 日主旺衰：以原局为固定基准，岁运后的变化另列
     dm_el = natal_chart["日主五行"]
-    support_pct = round(ratios[dm_el] + ratios[GENERATED_BY[dm_el]], 1)
-    drain_pct = round(100.0 - support_pct, 1)
-    if support_pct >= 58.0:
-        dm_strength = "日主偏旺（印比势强，宜克泄耗或顺势流通）"
-    elif support_pct <= 36.0:
-        dm_strength = "日主偏弱（克泄耗重，宜印比扶身或通关化煞）"
-    else:
-        dm_strength = "日主中和（重在格局清浊、调候与做功效率）"
+    dm_strength: dict[str, Any] = {"日主五行": dm_el, "口径": "原局", **_day_master_strength(natal_ratios, dm_el)}
+    if transit_pillars:
+        dm_strength["岁运后态势"] = _day_master_strength(ratios, dm_el)
 
     # 去重保序
     unique_mechanisms = list(dict.fromkeys(mechanisms))
 
     return {
         "原局五行分值": natal_scores,
+        "原局五行占比": {k: f"{v}%" for k, v in natal_ratios.items()},
         "合盘五行分值": combined_scores,
         "合盘五行占比": {k: f"{v}%" for k, v in ratios.items()},
         "偏旺五行": strong_elements,
         "偏弱五行": weak_elements,
         "极缺五行": deficient_elements,
-        "日主旺衰参考": {
-            "日主五行": dm_el,
-            "生扶占比": f"{support_pct}%",
-            "克泄耗占比": f"{drain_pct}%",
-            "态势": dm_strength,
-        },
+        "日主旺衰参考": dm_strength,
         "寒热燥湿调候": climate,
         "穷通调候评估": evaluate_qiongtong_tiaohou(natal_chart, transit_info=transit_info),
         "核心神煞": calculate_shensha(natal_pillars, transit_pillars=transit_pillars or None),

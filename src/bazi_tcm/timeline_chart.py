@@ -41,7 +41,8 @@ def _compute_stress_index(
     climate = mechanics["寒热燥湿调候"]
     temp_abs = abs(float(climate["寒热分值"]))
     moist_abs = abs(float(climate["燥湿分值"]))
-    climate_pen = min(35.0, (temp_abs + moist_abs) * 2.2)
+    # 寒热燥湿分值已按柱权重归一（岁运盘约为旧口径的 6/11），系数相应由 2.2 调为 4.0
+    climate_pen = min(35.0, (temp_abs + moist_abs) * 4.0)
 
     bottlenecks = mechanics.get("五行阻滞与战克") or []
     bn_count = 0 if (len(bottlenecks) == 1 and "暂未见" in bottlenecks[0]) else len(bottlenecks)

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 # 常见别名与炮制品归一化表 -> 标准母名
 HERB_ALIASES: dict[str, str] = {
     "炙甘草": "甘草", "生甘草": "甘草", "粉甘草": "甘草", "甘草": "甘草",
     "炮附子": "乌头附子类", "生附子": "乌头附子类", "黑顺片": "乌头附子类",
-    "白附片": "乌头附子类", "淡附片": "乌头附子类", "附子": "乌头附子类",
+    "白附片": "乌头附子类", "淡附片": "乌头附子类", "附片": "乌头附子类", "附子": "乌头附子类",
     "川乌": "乌头附子类", "草乌": "乌头附子类", "乌头": "乌头附子类", "天雄": "乌头附子类",
     "川贝母": "贝母", "浙贝母": "贝母", "川贝": "贝母", "浙贝": "贝母", "贝母": "贝母",
     "全瓜蒌": "瓜蒌", "瓜蒌仁": "瓜蒌", "瓜蒌皮": "瓜蒌", "栝楼": "瓜蒌", "天花粉": "瓜蒌", "瓜蒌": "瓜蒌",
@@ -18,6 +18,7 @@ HERB_ALIASES: dict[str, str] = {
     "元参": "玄参", "玄参": "玄参",
     "南沙参": "沙参", "北沙参": "沙参", "沙参": "沙参",
     "红参": "人参", "生晒参": "人参", "高丽参": "人参", "野山参": "人参", "人参": "人参",
+    "党参": "党参", "西洋参": "西洋参", "苦参": "苦参",
     "芒硝": "朴硝", "玄明粉": "朴硝", "朴硝": "朴硝",
     "黑丑": "牵牛", "白丑": "牵牛", "牵牛子": "牵牛", "牵牛": "牵牛",
     "肉桂": "官桂", "官桂": "官桂", "桂心": "官桂",
@@ -42,6 +43,9 @@ SHIBAFAN_RULES: list[tuple[str, str, str]] = [
     ("乌头附子类", "白蔹", "十八反：乌头/附子反白蔹"),
     ("乌头附子类", "白及", "十八反：乌头/附子反白及"),
     ("藜芦", "人参", "十八反：藜芦反人参"),
+    ("藜芦", "党参", "十八反：藜芦反诸参（含党参）"),
+    ("藜芦", "西洋参", "十八反：藜芦反诸参（含西洋参）"),
+    ("藜芦", "苦参", "十八反：藜芦反诸参（含苦参）"),
     ("藜芦", "沙参", "十八反：藜芦反沙参"),
     ("藜芦", "丹参", "十八反：藜芦反丹参"),
     ("藜芦", "玄参", "十八反：藜芦反玄参"),
@@ -88,6 +92,27 @@ PREGNANCY_CAUTION: tuple[str, ...] = (
     "水蛭", "附子", "川乌", "草乌", "肉桂", "桃仁", "红花", "大黄", "芒硝", "半夏", "牛膝",
 )
 
+# 别名、炮制品 -> 上面两张表所用药名（文本未直接出现该药名时才据此补报）
+CAUTION_ALIASES: dict[str, str] = {
+    "黑顺片": "附子", "白附片": "附子", "淡附片": "附子", "附片": "附子", "天雄": "附子",
+    "乌头": "川乌",
+    "玄明粉": "芒硝", "朴硝": "芒硝",
+    "官桂": "肉桂", "桂心": "肉桂",
+    "黑丑": "牵牛", "白丑": "牵牛",
+    "丹砂": "朱砂", "辰砂": "朱砂",
+    "番木鳖": "马钱子",
+}
+
+
+def _find_caution_herbs(text: str, names: Iterable[str]) -> dict[str, str]:
+    """返回 {药名: 显示名}；经别名命中时在显示名中注明原文用词。"""
+    wanted = list(names)
+    found = {name: name for name in wanted if name in text}
+    for alias, name in CAUTION_ALIASES.items():
+        if name in wanted and name not in found and alias in text:
+            found[name] = f"{name}（文中为{alias}）"
+    return found
+
 
 def _extract_canonical_herbs(text: str) -> dict[str, set[str]]:
     """从文本中识别标准母名及其命中的原词。"""
@@ -127,8 +152,8 @@ def check_tcm_safety(text: str) -> dict[str, Any]:
             raw_b = "/".join(sorted(found_canonical[b]))
             wei_hits.append(f"{note}（文本同时出现：{raw_a}、{raw_b}）")
 
-    potent_hits = [f"{herb}：{warn}" for herb, warn in POTENT_HERBS.items() if herb in text]
-    preg_hits = [h for h in PREGNANCY_CAUTION if h in text]
+    potent_hits = [f"{shown}：{POTENT_HERBS[herb]}" for herb, shown in _find_caution_herbs(text, POTENT_HERBS).items()]
+    preg_hits = list(_find_caution_herbs(text, PREGNANCY_CAUTION).values())
 
     if fan_hits or wei_hits:
         level = "高风险（触发配伍禁忌）"
