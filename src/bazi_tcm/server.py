@@ -24,6 +24,7 @@ from .db import (
 from .elemental_engine import analyze_elemental_mechanics, compare_schools_analysis
 from .ingest import WIKISOURCE_CATALOG
 from .knowledge_graph import expand_elemental_web, seed_knowledge_base
+from .location import resolve_location, save_current_location
 from .obsidian_bridge import (
     export_life_event_note,
     export_natal_canvas,
@@ -46,6 +47,8 @@ mcp = MCPServer(
         "你是八字、五行与中医综合推演引擎。所有排盘、节气、岁运、五运六气与典籍检索均由本地确定性工具完成。"
         "回答任何日期或运势问题时，必须先调用 analyze_date，再调用 expand_elemental_graph 进行二至三阶五行与病机传导扩展，"
         "随后用扩展出的关键词调用 search_classics 跨八字与中医典籍取证，并检查 find_similar_transits 个人验案。"
+        "带时刻的查询一律传入用户当地钟表时间，不要换算成北京时间；系统按已保存的所在地处理，并在“查询地点口径”中注明，报告须写明该地点。"
+        "用户说明自己身处某城市时先调用 set_current_location；只有结果出现“需确认位置”时才询问用户所在城市，不要每次对话都问。"
         "全程使用自然、严谨的简体中文，避免冗余拼音与英文翻译。"
     ),
 )
@@ -83,6 +86,50 @@ def _natal_from_profile(prof: dict[str, Any]) -> dict[str, Any]:
         auto_dst=bool(prof.get("auto_dst", 1)),
         zi_sect=prof.get("zi_sect") or "23点换日",
     )
+
+
+_BASIS_KEY = "查询地点口径"
+
+
+def _transit_at(
+    conn, natal: dict[str, Any], when: str, location: str = ""
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """按所在地计算岁运与运气；仅给日期时与所在地无关。返回（岁运, 运气, 查询地点口径）。"""
+    when = when.strip()
+    if len(when) <= 10:
+        return calculate_transit_pillars(natal, when), calculate_wuyun_liuqi(when), {}
+    loc, confirm = resolve_location(conn, location)
+    transit = calculate_transit_pillars(
+        natal,
+        when,
+        longitude=loc["longitude"] if loc else None,
+        timezone_name=loc["timezone_name"] if loc else "Asia/Shanghai",
+    )
+    wuyun = calculate_wuyun_liuqi(transit["节气判定时刻（东八区）"])
+    basis = {
+        "地点": loc["name"] if loc else "未设置（按东八区）",
+        "时区": loc["timezone_name"] if loc else "Asia/Shanghai",
+        "当地时间": transit["查询日期"],
+        "日时柱用时": transit["真太阳时信息"]["排盘时间"],
+        **({"需确认位置": confirm} if confirm else {}),
+    }
+    transit[_BASIS_KEY] = basis
+    return transit, wuyun, {_BASIS_KEY: basis}
+
+
+@mcp.tool()
+def set_current_location(city: str, longitude: float | None = None, timezone_name: str = "") -> str:
+    """
+    保存用户当前所在地，供带时刻的查询使用（不影响出生命盘）。用户说明自己在某城市时调用。
+    常见城市只需 city；其余须同时提供 longitude（东经为正、西经为负）与 IANA 时区名。
+    """
+    conn = _boot_db()
+    try:
+        return _to_json({"状态": "已保存当前所在地", "所在地": save_current_location(conn, city, longitude, timezone_name)})
+    except ValueError as exc:
+        return _to_json({"错误": str(exc)})
+    finally:
+        conn.close()
 
 
 @mcp.tool()
@@ -153,10 +200,11 @@ def get_profile_info(name: str = "") -> str:
 
 
 @mcp.tool()
-def analyze_date(profile_name: str, target_date: str) -> str:
+def analyze_date(profile_name: str, target_date: str, location: str = "") -> str:
     """
-    计算指定日期（YYYY-MM-DD 或 YYYY-MM-DDTHH:MM:SS，时刻按东八区）与命主原局的完整作用：
+    计算指定日期（YYYY-MM-DD 或 YYYY-MM-DDTHH:MM:SS，时刻填用户当地钟表时间，勿自行换算）与命主原局的完整作用：
     包含四柱原局、大运流年流月流日、刑冲合害破与盲派宾主、五行流通与寒热燥湿调候、中医五运六气及同气相求共振。
+    location 留空用已保存所在地；仅本次换地点时填城市名。
     """
     conn = _boot_db()
     try:
@@ -165,8 +213,10 @@ def analyze_date(profile_name: str, target_date: str) -> str:
             return _to_json({"错误": f"未找到命主“{profile_name}”，请先调用 save_profile 创建。"})
 
         natal = _natal_from_profile(prof)
-        transit = calculate_transit_pillars(natal, target_date)
-        wuyun = calculate_wuyun_liuqi(target_date)
+        try:
+            transit, wuyun, _ = _transit_at(conn, natal, target_date, location)
+        except ValueError as exc:
+            return _to_json({"错误": str(exc)})
         mechanics = analyze_elemental_mechanics(natal, transit_info=transit, wuyun_info=wuyun)
 
         return _to_json(
@@ -175,7 +225,7 @@ def analyze_date(profile_name: str, target_date: str) -> str:
                     "用神备注": prof["yongshen_note"],
                     "体质备注": prof["constitution_note"],
                 },
-                "原局": _trim_decades(natal, target_date),
+                "原局": _trim_decades(natal, transit.get("节气判定时刻（东八区）", target_date)),
                 "岁运排盘": transit,
                 "五运六气": wuyun,
                 "五行力学": mechanics,
@@ -302,8 +352,9 @@ def log_life_event(
     category: str = "健康",
     tags: list[str] | None = None,
     sync_obsidian: bool = True,
+    location: str = "",
 ) -> str:
-    """记录个人真实事件或身体症状（验案），自动绑定当日岁运、五运六气与五行机制，并同步生成 Obsidian 笔记。"""
+    """记录个人真实事件或身体症状（验案），自动绑定当日岁运、五运六气与五行机制，并同步生成 Obsidian 笔记。event_date 带时刻且事发地不是当前所在地时，须填 location。"""
     conn = _boot_db()
     try:
         prof = get_profile(conn, profile_name)
@@ -311,8 +362,10 @@ def log_life_event(
             return _to_json({"错误": f"未找到命主“{profile_name}”，请先调用 save_profile 创建。"})
 
         natal = _natal_from_profile(prof)
-        transit = calculate_transit_pillars(natal, event_date)
-        wuyun = calculate_wuyun_liuqi(event_date)
+        try:
+            transit, wuyun, basis = _transit_at(conn, natal, event_date, location)
+        except ValueError as exc:
+            return _to_json({"错误": str(exc)})
         mech = analyze_elemental_mechanics(natal, transit, wuyun)
 
         transit_str = f"大运{transit['当前大运']} 流年{transit['流年干支']} 流月{transit['流月干支']} 流日{transit['流日干支']}"
@@ -353,6 +406,7 @@ def log_life_event(
                 "状态": "已记录个人验案",
                 "编号": ev_id,
                 "当时岁运": transit_str,
+                **basis,
                 "当时运气": wuyun_str,
                 "关联机制": mechanisms,
                 "Obsidian笔记": obsidian_note,
@@ -363,7 +417,7 @@ def log_life_event(
 
 
 @mcp.tool()
-def find_similar_transits(profile_name: str, target_date: str, limit: int = 8) -> str:
+def find_similar_transits(profile_name: str, target_date: str, limit: int = 8, location: str = "") -> str:
     """比对目标日期与历史个人验案，找出历史上机制或干支相似的日期以供实证参照。"""
     conn = _boot_db()
     try:
@@ -372,8 +426,10 @@ def find_similar_transits(profile_name: str, target_date: str, limit: int = 8) -
             return _to_json({"错误": f"未找到命主“{profile_name}”。"})
 
         natal = _natal_from_profile(prof)
-        transit = calculate_transit_pillars(natal, target_date)
-        wuyun = calculate_wuyun_liuqi(target_date)
+        try:
+            transit, wuyun, basis = _transit_at(conn, natal, target_date, location)
+        except ValueError as exc:
+            return _to_json({"错误": str(exc)})
         mech = analyze_elemental_mechanics(natal, transit, wuyun)
 
         gz_tokens = [transit["流年干支"], transit["流月干支"], transit["流日干支"]]
@@ -387,6 +443,7 @@ def find_similar_transits(profile_name: str, target_date: str, limit: int = 8) -
         return _to_json(
             {
                 "目标日期": target_date,
+                **basis,
                 "当前机制": mech["衍生病机与命理机制标签"],
                 "相似历史验案": matches,
             }
@@ -401,6 +458,7 @@ def export_reading_to_obsidian(
     target_date: str,
     title: str,
     synthesis_markdown: str,
+    location: str = "",
 ) -> str:
     """将指定日期的盘面数据与综合推演文本导出为 Obsidian 双链笔记，自动汇入运势与验案 Base 看板。"""
     conn = _boot_db()
@@ -410,8 +468,10 @@ def export_reading_to_obsidian(
             return _to_json({"错误": f"未找到命主“{profile_name}”。"})
 
         natal = _natal_from_profile(prof)
-        transit = calculate_transit_pillars(natal, target_date)
-        wuyun = calculate_wuyun_liuqi(target_date)
+        try:
+            transit, wuyun, basis = _transit_at(conn, natal, target_date, location)
+        except ValueError as exc:
+            return _to_json({"错误": str(exc)})
         mech = analyze_elemental_mechanics(natal, transit, wuyun)
 
         ensure_vault_ready(conn)
@@ -427,13 +487,13 @@ def export_reading_to_obsidian(
             },
             synthesis_markdown=synthesis_markdown,
         )
-        return _to_json({"状态": "已导出至 Obsidian", "笔记路径": str(out_path)})
+        return _to_json({"状态": "已导出至 Obsidian", "笔记路径": str(out_path), **basis})
     finally:
         conn.close()
 
 
 @mcp.tool()
-def compare_schools(profile_name: str, target_date: str) -> str:
+def compare_schools(profile_name: str, target_date: str, location: str = "") -> str:
     """
     多流派对比分析工具：针对同一命主与同一日期，并行输出八字四派（格局派、调候派、旺衰派、盲派）与中医四派（内经运气派、经方六经派、补土派、扶阳派）的结构化研判要点、分歧提示与各自对应的典籍条文。
     """
@@ -444,8 +504,10 @@ def compare_schools(profile_name: str, target_date: str) -> str:
             return _to_json({"错误": f"未找到命主“{profile_name}”，请先调用 save_profile 创建。"})
 
         natal = _natal_from_profile(prof)
-        transit = calculate_transit_pillars(natal, target_date)
-        wuyun = calculate_wuyun_liuqi(target_date)
+        try:
+            transit, wuyun, basis = _transit_at(conn, natal, target_date, location)
+        except ValueError as exc:
+            return _to_json({"错误": str(exc)})
         mechanics = analyze_elemental_mechanics(natal, transit_info=transit, wuyun_info=wuyun)
         comparison = compare_schools_analysis(natal, transit, wuyun, mechanics)
 
@@ -481,6 +543,7 @@ def compare_schools(profile_name: str, target_date: str) -> str:
                 "命主": profile_name,
                 "原局八字": natal["八字简写"],
                 "查询日期": target_date,
+                **basis,
                 "岁运简报": {
                     "大运": transit["当前大运"],
                     "流年": transit["流年干支"],

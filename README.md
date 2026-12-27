@@ -40,6 +40,14 @@ uv run bazi-tcm-ingest wikisource 滴天髓 子平真诠 伤寒论
 uv run bazi-tcm-ingest folder /你的古籍目录 --domain 中医 --school 经方派
 ```
 
+## 当前所在地
+
+带时刻的查询按所在地计算：流年、流月、节气与交运取绝对时刻，流日、流时取当地真太阳时；仅给日期的查询不受影响。
+
+- 对助手说“我现在在东京”，即会调用 `set_current_location` 保存；城市表以外的地点需同时提供经度与 IANA 时区。
+- 只查一次别处，可在各工具的 `location` 参数填城市名。
+- 所在地只存于本机数据库，不联网、不使用定位服务。仅当尚未保存，或本机时区变化时，助手才会询问。同一时区内搬动不会被察觉，需自行说明。
+
 ## 接入 Claude Desktop / Antigravity MCP 配置
 
 > 注意：MLX 本地向量检索与精排需访问 macOS Metal GPU（标准本地 MCP 启动天然具备 GPU 访问权限）。

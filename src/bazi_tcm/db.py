@@ -174,6 +174,15 @@ def init_db(conn: sqlite3.Connection) -> None:
             mechanisms_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS locations (
+            name TEXT PRIMARY KEY,
+            longitude REAL NOT NULL,
+            timezone_name TEXT NOT NULL,
+            system_timezone TEXT NOT NULL DEFAULT '',
+            is_current INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
         """
     )
     # 向后兼容迁移：旧库 profiles 表补齐时区、夏令时与早晚子时口径列
@@ -202,7 +211,9 @@ def _infer_standard_meridian(timezone_name: str, birth_datetime: str) -> float:
         dt = datetime.fromisoformat(birth_datetime)
         aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=ZoneInfo(timezone_name))
         dst_delta = aware.dst() or timedelta(0)
-        std_offset = (aware.utcoffset() or timedelta(hours=8)) - dst_delta
+        # 零时区偏移为 timedelta(0)，不可用 or 判断，否则会被误当作缺失
+        offset = aware.utcoffset()
+        std_offset = (timedelta(hours=8) if offset is None else offset) - dst_delta
         return round((std_offset.total_seconds() / 3600.0) * 15.0, 2)
     except Exception:
         return 120.0

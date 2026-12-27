@@ -552,6 +552,14 @@ def export_natal_canvas(
     return canvas_path
 
 
+def _location_line(transit: dict[str, Any], prefix: str = "") -> str:
+    """带时刻的查询注明地点口径；仅给日期时返回空串。"""
+    basis = transit.get("查询地点口径")
+    if not basis:
+        return ""
+    return f"{prefix}- **时间地点**：{basis['地点']}当地时间 {basis['当地时间']}（日时柱用时 {basis['日时柱用时']}）\n"
+
+
 def export_reading_note(
     profile_name: str,
     target_date: str,
@@ -600,7 +608,8 @@ def export_reading_note(
         f"> - **命主**：{profile_name}（原局：{colorize_ganzhi(analysis_bundle['原局']['八字简写'])}）\n"
         f"> - **岁运**：大运 {colorize_ganzhi(transit['当前大运'])} ｜ 流年 {colorize_ganzhi(transit['流年干支'])} ｜ 流月 {colorize_ganzhi(transit['流月干支'])} ｜ 流日 {colorize_ganzhi(transit['流日干支'])}\n"
         f"> - **五运六气**：{wuyun['中运详述']}；{wuyun['司天']}司天，{wuyun['在泉']}在泉；当前 `{wuyun['当前气步']['气步']}`（主气{wuyun['当前气步']['主气']} / 客气{wuyun['当前气步']['客气']}）\n"
-        f"> - **寒热燥湿**：{climate['寒热倾向']}、{climate['燥湿倾向']}\n\n"
+        f"> - **寒热燥湿**：{climate['寒热倾向']}、{climate['燥湿倾向']}\n"
+        f"{_location_line(transit, '> ')}\n"
         f"## 关联五行与病机概念\n\n"
         f"{concept_links}\n\n"
         f"## 作用关系\n\n"
@@ -660,6 +669,7 @@ def export_life_event_note(
         f"- **流年 / 流月 / 流日**：{colorize_ganzhi(transit['流年干支'])} / {colorize_ganzhi(transit['流月干支'])} / {colorize_ganzhi(transit['流日干支'])}（{transit['当前节气']}第{transit['节气第几天']}天）\n"
         f"- **五运六气**：{wuyun['中运详述']}；{wuyun['当前气步']['气步']}主气{wuyun['当前气步']['主气']}、客气{wuyun['当前气步']['客气']}\n"
         f"- **触发机制双链**：{concept_links}\n"
+        f"{_location_line(transit)}"
     )
 
     filename = f"{event_date[:10]}_{_safe_filename(profile_name)}_{_safe_filename(title)}.md"

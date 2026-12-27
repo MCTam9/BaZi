@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from tyme4py.solar import SolarDay
+from tyme4py.solar import SolarDay, SolarTime
 
 from .constants import CONTROLS, GENERATES
 
@@ -91,13 +91,21 @@ def _evaluate_guest_host_relation(host_el: str, guest_el: str) -> str:
 
 
 def calculate_wuyun_liuqi(target_date: str) -> dict[str, Any]:
-    """计算指定日期的中医五运六气（岁运、司天、在泉、当前步主客气及运气同化）。"""
-    dt = datetime.fromisoformat(target_date[:10])
+    """
+    计算指定日期的中医五运六气（岁运、司天、在泉、当前步主客气及运气同化）。
+    仅给日期时，交节当日整日视为已交节；给出时刻（东八区）时精确到交节时刻。
+    """
+    dt = datetime.fromisoformat(target_date)
     sd = SolarDay.from_ymd(dt.year, dt.month, dt.day)
-    term_name = sd.get_term().get_name()
 
     # 五运六气交司时刻按大寒起算：若在大寒之后、立春之前，已入新一年运气
-    scd = sd.get_sixty_cycle_day()
+    if len(target_date) > 10:
+        st = SolarTime.from_ymd_hms(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+        term_name = st.get_term().get_name()
+        scd = st.get_sixty_cycle_hour().get_sixty_cycle_day()
+    else:
+        term_name = sd.get_term().get_name()
+        scd = sd.get_sixty_cycle_day()
     year_gz = scd.get_year().get_name()
     if term_name == "大寒":
         # 大寒至立春前属于下一年五运六气初之气
