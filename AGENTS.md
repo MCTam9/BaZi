@@ -17,7 +17,6 @@
 ```text
 /Users/Vincent/Code/BaZi/
 ├── data/bazi_tcm.db          # SQLite 主库（命主档案、古籍全文 FTS5、五行中医知识图谱、个人验案）
-├── vault/                    # Obsidian 仓库（命盘画布、概念卡片、推演记录、个人验案、运势与验案.base）
 ├── src/bazi_tcm/             # 核心代码
 │   ├── calendar_engine.py    # tyme4py 历史夏令时还原、早晚子时、真太阳时、四柱、大运流年流月流日
 │   ├── qiongtong_shensha.py  # 穷通宝鉴 120 组调候字典与 14 项核心断疾/应期神煞
@@ -34,11 +33,13 @@
 │   ├── calibration.py        # 阶段 6：个人验案八大流派历史吻合度校准
 │   └── server.py             # 本地 MCP 服务器入口（13 个确定性工具 + 1 个深度推演提示词）
 └── tests/                    # 单元测试
+
+/Users/Vincent/Vault/八字中医/   # Obsidian 内容目录，位于本仓库之外（命盘画布、概念卡片、推演记录、个人验案、运势与验案.base）
 ```
 
 **边界原则**：
-- 海量古籍原文始终存放在 `data/bazi_tcm.db`，不要把整本古籍拆成上千个 `.md` 文件塞进 `vault/`。
-- `vault/` 仅保存精炼后的命盘画布（`命盘档案/`）、知识图谱核心概念卡片（`概念卡片/`）、用户确认导出的推演报告（`推演记录/`）、个人实证记录（`个人验案/`）以及统一视图 `运势与验案.base`。
+- 海量古籍原文始终存放在 `data/bazi_tcm.db`，不要把整本古籍拆成上千个 `.md` 文件塞进 `/Users/Vincent/Vault/八字中医/`。
+- `/Users/Vincent/Vault/八字中医/` 仅保存精炼后的命盘画布（`命盘档案/`）、知识图谱核心概念卡片（`概念卡片/`）、用户确认导出的推演报告（`推演记录/`）、个人实证记录（`个人验案/`）以及统一视图 `运势与验案.base`。
 
 ---
 
@@ -50,7 +51,7 @@
 2. 新建或更新命主时调用 `save_profile(name, birth_datetime, gender, longitude, ...)`：
    - 尽量确认出生城市经度以启用真太阳时；
    - 若用户已有自定的用神或体质判断，写入 `yongshen_note` 与 `constitution_note`；
-   - 默认会同步生成 `vault/命盘档案/<命主>_五行命局.canvas`。
+   - 默认会同步生成 `/Users/Vincent/Vault/八字中医/命盘档案/<命主>_五行命局.canvas`。
 3. 个人验案（`log_life_event` / `find_similar_transits`）与 Obsidian 导出文件均按命主姓名独立隔离（文件名含日期与命主名，并在 `运势与验案.base` 中支持「按命主分组总览」）。
 
 ---
@@ -79,8 +80,8 @@
 
 ## 5. Obsidian 协作与 CLI 使用说明
 
-- 写入推演报告或验案优先调用 MCP 工具 `export_reading_to_obsidian` 与 `log_life_event`，以保证 YAML 属性字段（`类型`、`命主`、`日期`、`大运`、`流年`、`流月`、`流日`、`运气`、`寒热燥湿`、`机制标签`）与 `vault/运势与验案.base` 严格对齐。
-- 若用户要求查找、阅读或编辑其在 Obsidian 中手写的心得笔记，可通过 `obsidian` CLI（或直接读写 `vault/` 内 Markdown 文件）操作，并保持 `[[概念卡片名]]` 双链格式一致。
+- 写入推演报告或验案优先调用 MCP 工具 `export_reading_to_obsidian` 与 `log_life_event`，以保证 YAML 属性字段（`类型`、`命主`、`日期`、`大运`、`流年`、`流月`、`流日`、`运气`、`寒热燥湿`、`机制标签`）与 `/Users/Vincent/Vault/八字中医/运势与验案.base` 严格对齐。
+- 若用户要求查找、阅读或编辑其在 Obsidian 中手写的心得笔记，可通过 `obsidian` CLI（或直接读写 `/Users/Vincent/Vault/八字中医/` 内 Markdown 文件）操作，并保持 `[[概念卡片名]]` 双链格式一致。
 
 ---
 

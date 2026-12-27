@@ -13,7 +13,8 @@ from typing import Any
 
 from .constants import BRANCH_INFO, STEM_INFO, WUXING_COLORS, WUXING_TCM_TABLE
 
-DEFAULT_VAULT_PATH = Path(__file__).resolve().parents[2] / "vault"
+DEFAULT_VAULT_PATH = Path.home() / "Vault"
+DEFAULT_VAULT_SUBFOLDER = "八字中医"
 
 _CHAR_TO_ELEMENT: dict[str, str] = {
     **{stem: info["element"] for stem, info in STEM_INFO.items()},
@@ -197,14 +198,18 @@ def get_vault_path(override: str | Path | None = None) -> Path:
     return Path(env_path) if env_path else DEFAULT_VAULT_PATH
 
 
-def get_vault_subfolder(override: str | None = None) -> str:
-    raw = override if override is not None else os.environ.get("OBSIDIAN_SUBFOLDER", "")
+def get_vault_subfolder(override: str | None = None, vault_path: str | Path | None = None) -> str:
+    """解析内容子目录；仅在使用默认仓库路径时才回退到默认子目录。"""
+    raw = override if override is not None else os.environ.get("OBSIDIAN_SUBFOLDER")
+    if raw is None:
+        uses_default_vault = not vault_path and not os.environ.get("OBSIDIAN_VAULT_PATH")
+        raw = DEFAULT_VAULT_SUBFOLDER if uses_default_vault else ""
     return raw.strip().strip("/\\")
 
 
 def get_content_dir(vault_path: str | Path | None = None, subfolder: str | None = None) -> Path:
     vp = get_vault_path(vault_path)
-    sub = get_vault_subfolder(subfolder)
+    sub = get_vault_subfolder(subfolder, vault_path)
     return vp / sub if sub else vp
 
 
@@ -250,7 +255,7 @@ def init_vault(
 ) -> dict[str, str]:
     """初始化 Obsidian 仓库目录结构、Bases 视图与知识图谱概念卡片。"""
     vp = get_vault_path(vault_path)
-    sub = get_vault_subfolder(subfolder)
+    sub = get_vault_subfolder(subfolder, vault_path)
     content_dir = vp / sub if sub else vp
     for name in ("推演记录", "个人验案", "命盘档案", "概念卡片"):
         (content_dir / name).mkdir(parents=True, exist_ok=True)

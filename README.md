@@ -17,8 +17,8 @@
   - `vector_engine.py`：Apple Silicon MLX 原生 `Qwen3-Embedding-0.6B-bf16` + `usearch` HNSW（`f16` 内存映射，小领域/小流派走 `index.get` 精确内积杜绝过滤饥饿）。
   - `reranker.py`：本地 `mlx-community/Qwen3-Reranker-0.6B-4bit` 交叉注意力精排（无 GPU 环境自动平滑跳过）。
   - `knowledge_graph.py` + `kg_expanded_data.py`：**170+ 节点、330+ 关系** 的跨界多跳知识图谱（覆盖十神与组合应激、十干十二支子午流注、五志六经、30 种现代症状、25 种细分病机、26 项经方治法与顺时食疗）。
-- **Obsidian 个人研究与实证界面（`vault/`）**
-  - 海量原文留在 SQLite 中保持轻量；`vault/` 仅存放命盘画布（`.canvas`）、按分类归档的概念卡片、推演记录、个人验案、`运势与验案.base` 数据库看板、`古籍文献总目.md` 与 `后续演进路线图_4至6阶段.md`。
+- **Obsidian 个人研究与实证界面（`/Users/Vincent/Vault/八字中医/`）**
+  - 海量原文留在 SQLite 中保持轻量；该目录仅存放命盘画布（`.canvas`）、按分类归档的概念卡片、推演记录、个人验案、`运势与验案.base` 数据库看板、`古籍文献总目.md` 与 `后续演进路线图_4至6阶段.md`。
 
 ## 快速命令
 
@@ -51,7 +51,8 @@ uv run bazi-tcm-ingest folder /你的古籍目录 --domain 中医 --school 经�
       "command": "/Users/Vincent/Code/BaZi/.venv/bin/bazi-tcm-mcp",
       "args": [],
       "env": {
-        "OBSIDIAN_VAULT_PATH": "/Users/Vincent/Code/BaZi/vault",
+        "OBSIDIAN_VAULT_PATH": "/Users/Vincent/Vault",
+        "OBSIDIAN_SUBFOLDER": "八字中医",
         "HF_HUB_OFFLINE": "1"
       }
     }
