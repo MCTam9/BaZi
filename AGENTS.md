@@ -111,6 +111,20 @@ uv run bazi-tcm-ingest wikisource
 
 # 批量导入本地 Markdown / TXT 古籍目录（如 tcmoc）
 uv run bazi-tcm-ingest folder /路径/到/古籍目录 --domain 中医 --school 经方派
+
+# 导入 JSONL 分片
+uv run bazi-tcm-ingest import-jsonl /路径/到/分片.jsonl
+
+# 导入后为新增条文建立向量
+uv run bazi-tcm-ingest build-vectors --scope all
 ```
+
+导入规则（`wikisource`、`folder`、`import-jsonl` 通用）：
+
+- **先预览**：加 `--dry-run`（不写库），核对新增、移除、跳过与拒绝的数量后再正式导入。
+- **整书替换**：同名典籍重新导入时，以本次内容替换整书；若只提供部分章节或文件，其余章节会被删除（见 `移除旧条文数`）。内置种子条文保留。
+- **拒绝导入**：与另一书名的典籍内容近乎相同（双向 ≥90%）时拒绝。未征得用户同意，不得使用 `--allow-duplicate`。
+- **收录关系**：被大部头收录的单行本或汇编（`收录于其他典籍`）照常保留，不要删除。
+- **导入后运行 `build-vectors`**：变动过的条文使用新编号，重建前无法按语义检索。
 
 - 医学相关内容仅供传统文化研究与体质调养参考，涉及明确临床症状或急重症时应提醒用户寻求专业医师诊治。

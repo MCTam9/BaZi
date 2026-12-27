@@ -12,6 +12,8 @@ from typing import Any
 
 from opencc import OpenCC
 
+from .text_rules import comparison_key
+
 _T2S = OpenCC("t2s")
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "bazi_tcm.db"
@@ -83,7 +85,6 @@ def init_db(conn: sqlite3.Connection) -> None:
             book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
             chapter TEXT NOT NULL DEFAULT '',
             section_index INTEGER NOT NULL DEFAULT 0,
-            original_text TEXT NOT NULL,
             simplified_text TEXT NOT NULL,
             tags_json TEXT NOT NULL DEFAULT '[]',
             tags_text TEXT NOT NULL DEFAULT '',
@@ -195,6 +196,9 @@ def init_db(conn: sqlite3.Connection) -> None:
     for col, ddl in migrations:
         if col not in existing_cols:
             conn.execute(ddl)
+    # 旧库 passages 表的 original_text 与 simplified_text 内容相同且无处读取，直接移除（条文编号不变）
+    if "original_text" in {r[1] for r in conn.execute("PRAGMA table_info(passages);").fetchall()}:
+        conn.execute("ALTER TABLE passages DROP COLUMN original_text")
     conn.commit()
 
 
@@ -353,21 +357,20 @@ def insert_passage(
     book_id: int,
     chapter: str,
     section_index: int,
-    original_text: str,
+    text: str,
     extra_tags: list[str] | None = None,
 ) -> None:
     simp_chapter = to_simplified(chapter.strip())
-    simp_text = to_simplified(original_text.strip())
+    simp_text = to_simplified(text.strip())
     tags = extract_auto_tags(f"{simp_chapter} {simp_text}", extra_tags=extra_tags)
     tags_text = " ".join(tags)
     conn.execute(
         """
         INSERT INTO passages (
-            book_id, chapter, section_index, original_text, simplified_text, tags_json, tags_text
+            book_id, chapter, section_index, simplified_text, tags_json, tags_text
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(book_id, chapter, section_index) DO UPDATE SET
-            original_text = excluded.original_text,
             simplified_text = excluded.simplified_text,
             tags_json = excluded.tags_json,
             tags_text = excluded.tags_text
@@ -376,7 +379,6 @@ def insert_passage(
             book_id,
             simp_chapter,
             section_index,
-            original_text.strip(),
             simp_text,
             json.dumps(tags, ensure_ascii=False),
             tags_text,
@@ -407,6 +409,18 @@ def _fetch_passages_by_ids(conn: sqlite3.Connection, ids: list[int]) -> dict[int
     return out
 
 
+def _hide_repeats(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """条文仅标点或空白不同者只保留排名最前的一条。"""
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for doc in docs:
+        key = comparison_key(doc["文本"]) or doc["文本"]
+        if key not in seen:
+            seen.add(key)
+            out.append(doc)
+    return out
+
+
 def search_passages(
     conn: sqlite3.Connection,
     query: str,
@@ -423,6 +437,7 @@ def search_passages(
     - mode="hybrid"（默认）：预收敛书目 ID + FTS5 trigram + tags_fts 短词倒排 + Qwen3 本地语义向量（RRF 融合）+ 可选 Qwen3-Reranker 交叉精排；
     - mode="lexical"：仅词法倒排检索；
     - mode="vector"：仅语义向量检索（索引未构建时自动回退至词法检索）。
+    各模式均隐藏仅标点不同的重复条文，并以后续结果补足条数。
     传入 diagnostics 字典时，写入「实际检索模式」「是否精排」与「降级原因」。
     """
     diag = diagnostics if diagnostics is not None else {}
@@ -485,17 +500,19 @@ def search_passages(
         diag["实际检索模式"] = mode
 
     if mode == "vector" and vec_hits:
-        vec_map = _fetch_passages_by_ids(conn, [pid for pid, _ in vec_hits[:limit]])
+        vec_map = _fetch_passages_by_ids(conn, [pid for pid, _ in vec_hits])
         out: list[dict[str, Any]] = []
-        for pid, sim in vec_hits[:limit]:
+        for pid, sim in vec_hits:
             if pid in vec_map:
                 item = dict(vec_map[pid])
                 item["检索来源"] = "语义向量"
                 item["语义相似度"] = sim
                 out.append(item)
-        return out
+        return _hide_repeats(out)[:limit]
 
-    lex_limit = max(limit * 3, 24) if vec_hits else limit
+    # 多取候选以便隐藏重复后仍能补足；lex_needed 为停止追加检索所需的不重复条数
+    lex_limit = max(limit * 3, 24)
+    lex_needed = lex_limit if vec_hits else limit
     fts_terms = [t for t in terms if len(t) >= 3]
     short_terms = [t for t in terms if len(t) < 3]
 
@@ -533,7 +550,7 @@ def search_passages(
             pass
 
     # 3. 1-2 字短词优先走 passages_tags_fts（空格分词的 unicode61 倒排索引，毫秒级命中）
-    if len(lex_hits) < lex_limit and short_terms:
+    if len(_hide_repeats(lex_hits)) < lex_needed and short_terms:
         tag_expr = " OR ".join(f'"{t.replace(chr(34), "")}"' for t in short_terms)
         sql = f"""
             SELECT p.id, b.title AS 书名, b.domain AS 领域, b.school AS 流派,
@@ -562,7 +579,7 @@ def search_passages(
             pass
 
     # 4. 兜底 LIKE 检索（仅当上述索引结果不足 lex_limit 且未启用向量或词法全空时触发）
-    if len(lex_hits) < (lex_limit if not vec_hits else min(limit, 8)) and terms:
+    if len(_hide_repeats(lex_hits)) < (limit if not vec_hits else min(limit, 8)) and terms:
         score_parts = []
         score_params: list[Any] = []
         match_ors = []
@@ -603,7 +620,7 @@ def search_passages(
                 break
 
     if not vec_hits:
-        return lex_hits[:limit]
+        return _hide_repeats(lex_hits)[:limit]
 
     # 5. RRF 倒数秩融合（k=60，向量权重略高 1.15 以强化白话↔文言语义对齐）
     rrf_k = 60.0
@@ -639,7 +656,7 @@ def search_passages(
         fused.append((score, item))
 
     fused.sort(key=lambda x: (-x[0], -x[1].get("语义相似度", 0.0)))
-    candidates = [doc for _, doc in fused[: max(limit * 2, 16)]]
+    candidates = _hide_repeats([doc for _, doc in fused])[: max(limit * 2, 16)]
     if rerank and mode in ("hybrid", "vector") and vec_hits and candidates:
         try:
             from .reranker import rerank_groups

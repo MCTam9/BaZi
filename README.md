@@ -38,7 +38,13 @@ uv run bazi-tcm-ingest build-vectors --scope all
 # 从中文维基文库抓取或导入本地目录
 uv run bazi-tcm-ingest wikisource 滴天髓 子平真诠 伤寒论
 uv run bazi-tcm-ingest folder /你的古籍目录 --domain 中医 --school 经方派
+uv run bazi-tcm-ingest import-jsonl /你的分片.jsonl
+
+# 三种导入均支持预览（不写库）；与现有典籍近乎相同时会拒绝，确需导入再加 --allow-duplicate
+uv run bazi-tcm-ingest folder /你的古籍目录 --dry-run
 ```
+
+重新导入同名典籍会整书替换（本次未提供的章节将被删除）。导入后请运行 `build-vectors --scope all`。
 
 ## 当前所在地
 

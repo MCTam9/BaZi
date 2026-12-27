@@ -5,14 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sqlite3
+import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 import httpx
 
-from .db import get_connection, init_db, insert_passage, optimize_fts, to_simplified, upsert_book
+from .db import get_connection, get_db_path, init_db, optimize_fts, to_simplified
+from .import_rules import COUNT_KEYS, Library, store_book
 from .knowledge_graph import seed_knowledge_base
+from .text_rules import strip_source_codes
 
 WIKISOURCE_API = "https://zh.wikisource.org/w/api.php"
 USER_AGENT = "BaZiTCMResearch/0.2 (local educational corpus; python-httpx)"
@@ -161,6 +165,7 @@ def _chunk_text(text: str, max_chars: int = 450) -> list[str]:
 def parse_tcm_ancient_txt(raw_text: str, fallback_title: str, max_chars: int = 450) -> dict[str, Any]:
     """解析 TCM-Ancient-Books 格式的中医古籍（含书名/作者/朝代头部、<目录> 与 <篇名> 标记）。"""
     clean_fallback = re.sub(r"^\d+[-_.]?\s*", "", fallback_title).strip()
+    raw_text = strip_source_codes(raw_text)
     header_zone = raw_text[:1200]
 
     def _extract_field(label: str) -> str:
@@ -232,7 +237,8 @@ def _ws_get_json(client: httpx.Client, params: dict[str, Any], retries: int = 3)
                 continue
         if resp.status_code in (429, 502, 503, 504):
             time.sleep(1.5 * (attempt + 1))
-    return {}
+    # 请求失败须整书放弃：残缺结果会在整书替换时删掉库中原有章节
+    raise RuntimeError("维基文库请求失败，本书未导入")
 
 
 def _extract_internal_chapter_links(root_title: str, raw_wikitext: str, limit: int = 80) -> list[str]:
@@ -339,7 +345,7 @@ def fetch_wikisource_record(book_key: str, max_pages: int = 120) -> dict[str, An
             raw_text = fetched_pages.get(title, "")
             if not raw_text:
                 continue
-            cleaned = _strip_wikitext(raw_text)
+            cleaned = _strip_wikitext(strip_source_codes(raw_text))
             if len(cleaned) < 25:
                 continue
             chapter = title.split("/", 1)[-1] if "/" in title else title
@@ -372,107 +378,119 @@ def fetch_wikisource_to_jsonl(book_keys: list[str], output_path: Path, max_pages
     return {"输出文件": str(output_path), "典籍详情": summary}
 
 
-def fetch_wikisource_book(book_key: str, max_pages: int = 120) -> dict[str, Any]:
+def _open_for_import(dry_run: bool) -> sqlite3.Connection:
+    """正式导入打开主库；预览只读打开，库不存在时用内存库，绝不新建或改写文件。"""
+    if not dry_run:
+        conn = get_connection()
+        init_db(conn)
+        return conn
+    path = get_db_path()
+    if path.exists():
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'passages'").fetchone():
+            return conn
+        conn.close()
+    conn = get_connection(":memory:")
+    init_db(conn)
+    return conn
+
+
+def store_books(
+    records: Iterable[dict[str, Any]],
+    *,
+    allow_duplicate: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """按书名归并记录后逐书入库（整书替换须一次拿到全部内容），汇总各项计数。"""
+    books: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        title = to_simplified(rec["title"].strip())
+        merged = books.get(title)
+        if merged is None:
+            books[title] = {**rec, "chapters": list(rec.get("chapters") or [])}
+            continue
+        merged["chapters"] += rec.get("chapters") or []
+        for key, value in rec.items():
+            if key != "chapters" and not merged.get(key):
+                merged[key] = value
+
+    totals: dict[str, Any] = {
+        "预览": dry_run,
+        "新增或更新典籍数": 0,
+        "跳过空书目数": 0,
+        **dict.fromkeys(COUNT_KEYS, 0),
+        "拒绝导入": [],
+        "收录于其他典籍": [],
+        "章节重名": [],
+    }
+    conn = _open_for_import(dry_run)
+    try:
+        library = Library(conn)
+        for rec in books.values():
+            res = store_book(conn, rec, allow_duplicate=allow_duplicate, dry_run=dry_run, library=library)
+            totals["新增或更新典籍数"] += res["状态"] == "导入"
+            totals["跳过空书目数"] += res["状态"] == "空"
+            for key in (*COUNT_KEYS, "拒绝导入", "收录于其他典籍"):
+                totals[key] += res[key]
+        if not dry_run and (totals["新增条文数"] or totals["移除旧条文数"]):
+            optimize_fts(conn)
+    finally:
+        conn.close()
+    return totals
+
+
+def import_wikisource(
+    book_keys: list[str],
+    max_pages: int = 120,
+    *,
+    allow_duplicate: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
     """通过维基文库官方 MediaWiki API 抓取指定典籍及其子章节并直接入库。"""
-    rec = fetch_wikisource_record(book_key, max_pages=max_pages)
-    conn = get_connection()
-    init_db(conn)
-    book_id = upsert_book(
-        conn,
-        title=rec["title"],
-        domain=rec["domain"],
-        school=rec["school"],
-        author=rec["author"],
-        dynasty=rec["dynasty"],
-        source_url=rec["source_url"],
-        commit=False,
-    )
-    inserted = 0
-    chap_counters: dict[str, int] = {}
-    for ch in rec["chapters"]:
-        cname = ch["chapter"]
-        for chunk in ch["chunks"]:
-            chap_counters[cname] = chap_counters.get(cname, 0) + 1
-            insert_passage(conn, book_id, cname, chap_counters[cname], chunk)
-            inserted += 1
-    conn.commit()
-    optimize_fts(conn)
-    conn.close()
-    return {"书名": book_key, "章节数": len(rec["chapters"]), "入库条文数": inserted}
+    records: list[dict[str, Any]] = []
+    failed: list[str] = []
+    for bk in book_keys:
+        print(f"正在抓取《{bk}》...")
+        try:
+            records.append(fetch_wikisource_record(bk, max_pages=max_pages))
+        except (RuntimeError, httpx.HTTPError) as exc:
+            failed.append(f"{bk}：{exc}")
+    res = store_books(records, allow_duplicate=allow_duplicate, dry_run=dry_run)
+    return {
+        "书名": book_keys,
+        "章节数": sum(len(r["chapters"]) for r in records),
+        "入库条文数": res["新增条文数"] + res["保留条文数"],
+        "抓取失败": failed,
+        **res,
+    }
 
 
-def import_jsonl_shards(shard_paths: list[Path], commit_every: int = 20000) -> dict[str, Any]:
-    """单写者高速事务导入多个标准 JSONL 分片，并在结尾执行 FTS5 optimize。"""
-    conn = get_connection()
-    init_db(conn)
-
-    total_books = 0
-    total_passages = 0
-    pending = 0
-    skipped_empty = 0
-    book_counters: dict[tuple[int, str], int] = {}
-    book_ids: dict[str, int] = {}
-    t0 = time.time()
-
+def _read_jsonl(shard_paths: list[Path]) -> Iterator[dict[str, Any]]:
     for sp in shard_paths:
         if not sp.exists():
             continue
         with sp.open("r", encoding="utf-8") as fin:
             for line in fin:
-                line = line.strip()
-                if not line:
-                    continue
-                rec = json.loads(line)
-                chapters = rec.get("chapters") or []
-                if not chapters:
-                    skipped_empty += 1
-                    continue
+                if line.strip():
+                    yield json.loads(line)
 
-                title = to_simplified(rec["title"])
-                if title in book_ids:
-                    book_id = book_ids[title]
-                else:
-                    book_id = upsert_book(
-                        conn,
-                        title=title,
-                        domain=rec["domain"],
-                        school=rec.get("school", ""),
-                        author=rec.get("author", ""),
-                        dynasty=rec.get("dynasty", ""),
-                        source_url=rec.get("source_url", ""),
-                        commit=False,
-                    )
-                    book_ids[title] = book_id
-                    total_books += 1
 
-                for ch in chapters:
-                    cname = to_simplified((ch.get("chapter") or "正文").strip())
-                    chunks = ch.get("chunks") or []
-                    for chunk in chunks:
-                        clean_chunk = (chunk or "").strip()
-                        if len(clean_chunk) < 8:
-                            continue
-                        key = (book_id, cname)
-                        idx = book_counters.get(key, 0) + 1
-                        book_counters[key] = idx
-                        insert_passage(conn, book_id, cname, idx, clean_chunk)
-                        total_passages += 1
-                        pending += 1
-                        if pending >= commit_every:
-                            conn.commit()
-                            pending = 0
-
-    if pending > 0:
-        conn.commit()
-    optimize_fts(conn)
-    conn.close()
-    elapsed = round(time.time() - t0, 2)
+def import_jsonl_shards(
+    shard_paths: list[Path],
+    commit_every: int = 20000,
+    *,
+    allow_duplicate: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """单写者导入多个标准 JSONL 分片（每书一个事务，commit_every 仅为兼容保留），结尾执行 FTS5 optimize。"""
+    t0 = time.time()
+    res = store_books(_read_jsonl(shard_paths), allow_duplicate=allow_duplicate, dry_run=dry_run)
     return {
         "导入分片数": len(shard_paths),
-        "新增或更新典籍数": total_books,
-        "导入条文总数": total_passages,
-        "跳过空书目数": skipped_empty,
-        "耗时秒": elapsed,
+        "导入条文总数": res["新增条文数"] + res["保留条文数"],
+        **res,
+        "耗时秒": round(time.time() - t0, 2),
     }
 
 
@@ -480,35 +498,53 @@ def ingest_local_folder(
     folder: Path,
     domain: str = "中医",
     school: str = "",
+    *,
+    allow_duplicate: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
-    """将本地文件夹中的 .md / .txt 文献批量解码、切分并入库。"""
-    conn = get_connection()
-    init_db(conn)
-
+    """将本地文件夹中的 .md / .txt 文献批量解码、切分并入库（同一书目的多个文件合并为一书）。"""
     files = sorted(list(folder.rglob("*.md")) + list(folder.rglob("*.txt")))
-    book_count = 0
-    passage_count = 0
+    records: list[dict[str, Any]] = []
+    used: set[tuple[str, str]] = set()
+    renamed: list[dict[str, str]] = []
 
     for fp in files:
-        text = decode_text_bytes(fp.read_bytes())
+        text = strip_source_codes(decode_text_bytes(fp.read_bytes()))
         if fp.suffix.lower() == ".md":
             text = _strip_markdown(text)
         if len(text.strip()) < 15:
             continue
 
         book_title = fp.parent.name if fp.parent != folder else fp.stem
+        title = to_simplified(book_title.strip())
         chapter = fp.stem
-        book_id = upsert_book(conn, title=book_title, domain=domain, school=school, source_url=str(fp), commit=False)
-        book_count += 1
+        if (title, to_simplified(chapter.strip())) in used:
+            chapter = f"{fp.stem}（{fp.relative_to(folder).as_posix()}）"
+            renamed.append({"书名": title, "章节": to_simplified(chapter), "文件": str(fp)})
+        used.add((title, to_simplified(chapter.strip())))
+        records.append(
+            {
+                "title": book_title,
+                "domain": domain,
+                "school": school,
+                "source_url": str(fp),
+                "chapters": [{"chapter": chapter, "chunks": _chunk_text(text)}],
+            }
+        )
 
-        for idx, chunk in enumerate(_chunk_text(text), start=1):
-            insert_passage(conn, book_id, chapter, idx, chunk)
-            passage_count += 1
+    res = store_books(records, allow_duplicate=allow_duplicate, dry_run=dry_run)
+    res["章节重名"] = renamed
+    return {"目录": str(folder), "处理文件数": len(files), "入库条文数": res["新增条文数"] + res["保留条文数"], **res}
 
-    conn.commit()
-    optimize_fts(conn)
-    conn.close()
-    return {"目录": str(folder), "处理文件数": len(files), "入库条文数": passage_count}
+
+def _report(res: dict[str, Any]) -> bool:
+    """打印导入结果；返回是否有典籍被拒绝或抓取失败。"""
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    if res["预览"]:
+        print("以上为预览，数据库未作任何改动。")
+    elif res["新增条文数"] or res["移除旧条文数"]:
+        print("条文已变动，请运行：uv run bazi-tcm-ingest build-vectors --scope all")
+    return bool(res["拒绝导入"] or res.get("抓取失败"))
 
 
 def main() -> None:
@@ -530,7 +566,11 @@ def main() -> None:
 
     imp = sub.add_parser("import-jsonl", help="批量事务导入一个或多个标准 JSONL 分片并优化 FTS5 索引")
     imp.add_argument("shards", nargs="+", type=Path, help="JSONL 分片文件路径")
-    imp.add_argument("--commit-every", type=int, default=20000, help="每多少条提交一次事务")
+    imp.add_argument("--commit-every", type=int, default=20000, help="已弃用：现按每本书一个事务提交")
+
+    for p in (ws, loc, imp):
+        p.add_argument("--dry-run", action="store_true", help="仅预览将新增、移除、跳过或拒绝的内容，不写库")
+        p.add_argument("--allow-duplicate", action="store_true", help="即使与现有典籍近乎相同也导入")
 
     vec = sub.add_parser("build-vectors", help="基于 MLX Qwen3-Embedding-0.6B 为古籍条文构建/增量扩展 usearch HNSW 向量索引")
     vec.add_argument("--scope", choices=["core", "all"], default="core", help="core=147部核心全流派典籍，all=全量738部增量扩展")
@@ -551,15 +591,27 @@ def main() -> None:
             print("可选维基文库书目：", "、".join(WIKISOURCE_CATALOG.keys()))
             return
         if args.output_jsonl:
+            if args.dry_run:
+                parser.error("--output-jsonl 不写数据库，请勿与 --dry-run 同用；可先写出分片，再用 import-jsonl --dry-run 预览")
             print(fetch_wikisource_to_jsonl(targets, args.output_jsonl, max_pages=args.max_pages))
-        else:
-            for bk in targets:
-                print(f"正在抓取《{bk}》...")
-                print(fetch_wikisource_book(bk, max_pages=args.max_pages))
+        elif _report(
+            import_wikisource(targets, args.max_pages, allow_duplicate=args.allow_duplicate, dry_run=args.dry_run)
+        ):
+            sys.exit(1)
     elif args.cmd == "folder":
-        print(ingest_local_folder(args.path, domain=args.domain, school=args.school))
+        res = ingest_local_folder(
+            args.path, domain=args.domain, school=args.school,
+            allow_duplicate=args.allow_duplicate, dry_run=args.dry_run,
+        )
+        if _report(res):
+            sys.exit(1)
     elif args.cmd == "import-jsonl":
-        print(import_jsonl_shards(args.shards, commit_every=args.commit_every))
+        res = import_jsonl_shards(
+            args.shards, commit_every=args.commit_every,
+            allow_duplicate=args.allow_duplicate, dry_run=args.dry_run,
+        )
+        if _report(res):
+            sys.exit(1)
     elif args.cmd == "build-vectors":
         from .vector_engine import build_vector_index
 
