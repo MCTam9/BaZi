@@ -44,6 +44,8 @@ uv run bazi-tcm-ingest import-jsonl /你的分片.jsonl
 uv run bazi-tcm-ingest folder /你的古籍目录 --dry-run
 ```
 
+索引旁的 `.usearch.json` 记录编码设置，移动或改名索引时须一并移动。设置缺失或不同时，`build-vectors` 会拒绝扩展旧索引，请用 `--output 新文件` 重建。
+
 重新导入同名典籍会整书替换（本次未提供的章节将被删除）。导入后请运行 `build-vectors --scope all`。
 
 ## 当前所在地

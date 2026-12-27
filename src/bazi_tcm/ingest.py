@@ -576,7 +576,8 @@ def main() -> None:
     vec.add_argument("--scope", choices=["core", "all"], default="core", help="core=147部核心全流派典籍，all=全量738部增量扩展")
     vec.add_argument("--shard-size", type=int, default=10000, help="断点续传分片大小")
     vec.add_argument("--batch-size", type=int, default=32, help="右填充批大小")
-    vec.add_argument("--max-tokens", type=int, default=320, help="单条最大 token 长度")
+    vec.add_argument("--max-tokens", type=int, default=512, help="单条最大 token 长度")
+    vec.add_argument("--output", type=Path, default=None, help="索引输出路径，默认为 data/passages_qwen3.usearch；重建时先写到新文件再替换")
 
     args = parser.parse_args()
     if args.cmd == "seed":
@@ -615,14 +616,17 @@ def main() -> None:
     elif args.cmd == "build-vectors":
         from .vector_engine import build_vector_index
 
-        print(
-            build_vector_index(
+        try:
+            res = build_vector_index(
+                index_path=args.output,
                 scope=args.scope,
                 shard_size=args.shard_size,
                 batch_size=args.batch_size,
                 max_tokens=args.max_tokens,
             )
-        )
+        except ValueError as exc:
+            sys.exit(f"未建库：{exc}")
+        print(res)
 
 
 if __name__ == "__main__":

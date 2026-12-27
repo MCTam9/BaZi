@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
-import shutil
 import sqlite3
 import time
-from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,11 @@ DEFAULT_EMBED_MODEL = os.environ.get("BAZI_TCM_EMBED_MODEL", "mlx-community/Qwen
 DEFAULT_INDEX_PATH = Path(__file__).resolve().parents[2] / "data" / "passages_qwen3.usearch"
 DEFAULT_SHARD_DIR = Path(__file__).resolve().parents[2] / "data" / "vec_shards"
 EMBED_DIM = 1024
+MAX_TOKENS = 512
+# 编码方式改变（分词、截断、池化、文本模板）时加一；不同版本的向量不可混入同一索引
+ENCODER_VERSION = 2
+# 候选条文不超过此数时逐条精确比对，否则走 HNSW 近似检索后过滤
+EXACT_SEARCH_LIMIT = 40000
 
 QUERY_INSTRUCTION = (
     "Given a query about Chinese BaZi astrology, Five Elements, "
@@ -52,6 +57,23 @@ def resolve_index_path(conn: sqlite3.Connection | None = None, index_path: Path 
     return None
 
 
+def index_settings(model_name: str = DEFAULT_EMBED_MODEL, max_tokens: int = MAX_TOKENS) -> dict[str, Any]:
+    """决定向量能否共存于同一索引的编码设置。"""
+    return {"model": model_name, "max_tokens": max_tokens, "encoder_version": ENCODER_VERSION, "dim": EMBED_DIM}
+
+
+def settings_path(index_path: Path) -> Path:
+    """索引旁的设置文件；移动或改名索引时须一并移动。"""
+    return index_path.with_name(index_path.name + ".json")
+
+
+def _read_settings(index_path: Path) -> dict[str, Any] | None:
+    try:
+        return json.loads(settings_path(index_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def get_vector_index_status(conn: sqlite3.Connection | None = None, index_path: Path | str | None = None) -> dict[str, Any]:
     """返回本地向量索引状态与覆盖范围信息。"""
     path = resolve_index_path(conn, index_path)
@@ -61,13 +83,14 @@ def get_vector_index_status(conn: sqlite3.Connection | None = None, index_path: 
     idx = _load_usearch_index(path)
     vec_count = int(len(idx))
     coverage = f"{vec_count:,} 条"
+    stale = 0
     if conn is not None:
         try:
-            total_rows = int(conn.execute("SELECT COUNT(*) FROM passages").fetchone()[0])
-            if total_rows > 0 and vec_count >= total_rows:
-                coverage = f"全量馆藏 ({vec_count:,} / {total_rows:,} 条)"
-            elif total_rows > 0:
-                coverage = f"核心全流派典籍 ({vec_count:,} / {total_rows:,} 条，可增量扩展)"
+            ids = np.array([r[0] for r in conn.execute("SELECT id FROM passages")], dtype=np.uint64)
+            covered = int(np.count_nonzero(idx.contains(ids))) if len(ids) else 0
+            label = "全量馆藏" if covered == len(ids) else "部分馆藏，可增量扩展"
+            coverage = f"{label} ({covered:,} / {len(ids):,} 条)"
+            stale = vec_count - covered
         except sqlite3.Error:
             pass
     return {
@@ -76,6 +99,7 @@ def get_vector_index_status(conn: sqlite3.Connection | None = None, index_path: 
         "维度": EMBED_DIM,
         "向量条数": vec_count,
         "覆盖范围": coverage,
+        "失效向量": stale,
         "文件大小MB": size_mb,
         "路径": str(path),
     }
@@ -116,33 +140,21 @@ class Qwen3MLXEmbedder:
         self._fast_tok = getattr(tokenizer, "_tokenizer", None)
 
     def _tokenize_batch(self, texts: list[str], max_tokens: int) -> list[list[int]]:
-        """批量分词并截断至 max_tokens，保留末尾有效 token。"""
-        if self._fast_tok is not None and hasattr(self._fast_tok, "encode_batch"):
-            encoded = self._fast_tok.encode_batch(texts, add_special_tokens=True)
-            out = []
-            for item in encoded:
-                ids = item.ids
-                if len(ids) > max_tokens:
-                    ids = ids[:max_tokens]
-                elif len(ids) == 0:
-                    ids = [self.tokenizer.eos_token_id or 151643]
-                out.append(ids)
-            return out
+        """批量分词；超长时截断正文但保留结尾标记，因为模型以该标记处的隐状态作为整条向量。"""
 
-        out = []
-        for t in texts:
-            ids = self.tokenizer.encode(t)
-            if len(ids) > max_tokens:
-                ids = ids[:max_tokens]
-            elif len(ids) == 0:
-                ids = [self.tokenizer.eos_token_id or 151643]
-            out.append(ids)
-        return out
+        def _fit(ids: list[int]) -> list[int]:
+            if not ids:
+                return [self.tokenizer.eos_token_id or 151643]
+            return ids if len(ids) <= max_tokens else [*ids[: max_tokens - 1], ids[-1]]
+
+        if self._fast_tok is not None and hasattr(self._fast_tok, "encode_batch"):
+            return [_fit(item.ids) for item in self._fast_tok.encode_batch(texts, add_special_tokens=True)]
+        return [_fit(self.tokenizer.encode(t)) for t in texts]
 
     def encode_documents(
         self,
         texts: list[str],
-        max_tokens: int = 320,
+        max_tokens: int = MAX_TOKENS,
         batch_size: int = 32,
         clear_cache_every: int = 0,
     ) -> np.ndarray:
@@ -183,7 +195,7 @@ class Qwen3MLXEmbedder:
 
         return result
 
-    def encode_query(self, query: str, max_tokens: int = 512, instruction: str = QUERY_INSTRUCTION) -> np.ndarray:
+    def encode_query(self, query: str, max_tokens: int = MAX_TOKENS, instruction: str = QUERY_INSTRUCTION) -> np.ndarray:
         """编码单条用户查询（自动附加英文官方任务指令）。"""
         prompt = format_query_text(query, instruction=instruction)
         return self.encode_documents([prompt], max_tokens=max_tokens, batch_size=1)[0]
@@ -202,7 +214,7 @@ def build_vector_index(
     scope: str = "core",
     shard_size: int = 10000,
     batch_size: int = 32,
-    max_tokens: int = 320,
+    max_tokens: int = MAX_TOKENS,
     model_name: str = DEFAULT_EMBED_MODEL,
 ) -> dict[str, Any]:
     """
@@ -210,6 +222,7 @@ def build_vector_index(
     - scope="core"（默认）：八字全部 + 五行全部 + 中医五大核心流派（内经运气、经方派、温病派、扶阳派、补土派）；
     - scope="all"：全库所有条文；
     原生支持基于已有 .usearch 索引的按 ID 增量扩展，以及分片断点续传。
+    已有索引的编码设置缺失或不同时拒绝扩展（ValueError），须用 index_path 另建新索引。
     """
     from usearch.index import Index
 
@@ -218,6 +231,13 @@ def build_vector_index(
 
     out_path = Path(index_path) if index_path else DEFAULT_INDEX_PATH
     s_dir = Path(shard_dir) if shard_dir else DEFAULT_SHARD_DIR
+    settings = index_settings(model_name, max_tokens)
+    if out_path.exists() and (found := _read_settings(out_path)) != settings:
+        raise ValueError(
+            f"{out_path.name} 的编码设置为 {found or '未知（旧版索引）'}，与本次 {settings} 不同，不能混合扩展；"
+            "请用 --output 指定新文件重建"
+        )
+    settings_tag = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:8]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     s_dir.mkdir(parents=True, exist_ok=True)
 
@@ -260,41 +280,44 @@ def build_vector_index(
 
         for shard_idx, offset in enumerate(range(0, total_missing, shard_size)):
             chunk_ids = missing_ids[offset : offset + shard_size]
-            shard_path = s_dir / f"part_{scope}_{shard_idx:04d}.npz"
+            shard_path = s_dir / f"part_{scope}_{settings_tag}_{shard_idx:04d}.npz"
 
+            id_ph = ",".join("?" for _ in chunk_ids)
+            rows = conn.execute(
+                f"""
+                SELECT p.id, b.title, p.chapter, p.simplified_text
+                FROM passages p
+                JOIN books b ON b.id = p.book_id
+                WHERE p.id IN ({id_ph})
+                ORDER BY p.id ASC
+                """,
+                [int(x) for x in chunk_ids],
+            ).fetchall()
+            row_ids = np.array([int(r[0]) for r in rows], dtype=np.int64)
+            texts = [f"《{r[1]}·{r[2]}》{r[3]}" for r in rows]
+            digest = hashlib.sha256("\0".join(texts).encode()).hexdigest()
+
+            # 编号与正文均未变才复用上次中断留下的分片
             reused = False
             if shard_path.exists():
                 try:
                     data = np.load(shard_path)
-                    if len(data["ids"]) == len(chunk_ids) and np.array_equal(data["ids"], chunk_ids):
-                        print(f"[向量建库] 复用已完成分片 {shard_path.name} ({len(chunk_ids):,} 条)", flush=True)
-                        reused = True
+                    reused = np.array_equal(data["ids"], row_ids) and str(data["digest"]) == digest
                 except Exception:
                     reused = False
-
-            if not reused:
+            if reused:
+                print(f"[向量建库] 复用已完成分片 {shard_path.name} ({len(row_ids):,} 条)", flush=True)
+            else:
                 t_sh = time.time()
-                id_ph = ",".join("?" for _ in chunk_ids)
-                rows = conn.execute(
-                    f"""
-                    SELECT p.id, b.title, p.chapter, p.simplified_text
-                    FROM passages p
-                    JOIN books b ON b.id = p.book_id
-                    WHERE p.id IN ({id_ph})
-                    ORDER BY p.id ASC
-                    """,
-                    [int(x) for x in chunk_ids],
-                ).fetchall()
-                row_ids = np.array([int(r[0]) for r in rows], dtype=np.int64)
-                texts = [f"《{r[1]}·{r[2]}》{r[3]}" for r in rows]
-
                 vecs = embedder.encode_documents(
                     texts,
                     max_tokens=max_tokens,
                     batch_size=batch_size,
                     clear_cache_every=1024,
                 )
-                np.savez(shard_path, ids=row_ids, vecs=vecs.astype(np.float16))
+                tmp_shard = shard_path.with_suffix(".tmp.npz")
+                np.savez(tmp_shard, ids=row_ids, vecs=vecs.astype(np.float16), digest=digest)
+                tmp_shard.replace(shard_path)
                 sh_sec = time.time() - t_sh
                 encoded_new += len(row_ids)
                 done = min(offset + len(row_ids), total_missing)
@@ -341,6 +364,7 @@ def build_vector_index(
 
     tmp_out = out_path.with_suffix(".usearch.tmp")
     index.save(str(tmp_out))
+    settings_path(out_path).write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_out.replace(out_path)
     actual_count = int(len(index))
     print(
@@ -349,7 +373,13 @@ def build_vector_index(
         flush=True,
     )
 
-    shutil.rmtree(s_dir, ignore_errors=True)
+    # 只清理本次用到的分片，目录内其他文件不动
+    for sp in shard_files:
+        sp.unlink(missing_ok=True)
+    try:
+        s_dir.rmdir()
+    except OSError:
+        pass
     _INDEX_CACHE.pop(str(out_path.resolve()), None)
 
     return {
@@ -373,7 +403,7 @@ def search_vectors(
 ) -> list[tuple[int, float]]:
     """
     语义向量检索（自动防止小领域/小流派过滤饥饿）：
-    - 若带 filtered_book_ids 且候选条文 <= 25,000 条：直接通过 index.get 读取候选向量做 100% 精确内积排序；
+    - 若带 filtered_book_ids 且候选条文不超过 EXACT_SEARCH_LIMIT：直接通过 index.get 读取候选向量做 100% 精确内积排序；
     - 否则：走 HNSW 全局近似搜索并过滤书目范围。
     返回 [(passage_id, cosine_similarity), ...]。
     """
@@ -395,7 +425,7 @@ def search_vectors(
         )
         if cnt == 0:
             return []
-        if cnt <= 25000:
+        if cnt <= EXACT_SEARCH_LIMIT:
             cand_rows = conn.execute(
                 f"SELECT id FROM passages WHERE book_id IN ({placeholders})",
                 filtered_book_ids,
