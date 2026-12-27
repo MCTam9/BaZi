@@ -11,7 +11,7 @@
   - `elemental_engine.py`：五行权重、寒热燥湿调候、流通阻滞、亢害反侮、全盘刑冲合害穿破、盲派宾主墓库，以及**八字四派 + 中医四派**并行对照。
   - `timeline_chart.py`（阶段 4）：大运/流年/流月五行消长、寒热燥湿双轴与体质承压指数曲线，导出纯离线交互式 SVG HTML 看板与 Obsidian Mermaid `xychart-beta` 笔记。
   - `tcm_safety.py`（阶段 5）：确定性十八反、十九畏、温燥峻烈有毒药味及妊娠慎用扫描护栏。
-  - `calibration.py` + `tests/golden_cases.json`（阶段 6）：10 组黄金回归评测用例与基于个人历史验案的八大流派吻合度校准器。
+  - `calibration.py` + `tests/golden_cases.json`（阶段 6）：14 组黄金回归评测用例（含海外与新疆立春边界）与基于个人历史验案的八大流派校准器（以随机日期命中率为基线，按超出幅度排行）。
 - **古籍库与三路混合检索（SQLite + MLX + `usearch`）**
   - `db.py`：**738 部典籍、286,011 条文**（`FTS5 trigram` 长词倒排 + `passages_tags_fts` 短词倒排 + `opencc` 繁简互通 + `RRF` 倒数秩融合）。
   - `vector_engine.py`：Apple Silicon MLX 原生 `Qwen3-Embedding-0.6B-bf16` + `usearch` HNSW（`f16` 内存映射，小领域/小流派走 `index.get` 精确内积杜绝过滤饥饿）。

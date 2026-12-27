@@ -188,8 +188,8 @@ def test_profile_migration_and_reranker_hook(tmp_path: Path, monkeypatch):
             return v
 
     class _MockReranker:
-        def score_pairs(self, q, docs, **kw):
-            return [0.98 if "少阴寒化" in d else 0.05 for d in docs]
+        def score_pairs(self, pairs, **kw):
+            return [0.98 if "少阴寒化" in d else 0.05 for _, d in pairs]
 
     monkeypatch.setattr(ve, "get_embedder", lambda *a, **kw: _MockEmb())
     monkeypatch.setattr(rr, "get_reranker", lambda *a, **kw: _MockReranker())

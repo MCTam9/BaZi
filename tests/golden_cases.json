@@ -78,7 +78,11 @@
       "month_branch": "子"
     },
     "expected": {
-      "primary_contains": ["丁", "庚", "丙"]
+      "primary_contains": [
+        "丁",
+        "庚",
+        "丙"
+      ]
     }
   },
   {
@@ -90,7 +94,10 @@
       "month_branch": "午"
     },
     "expected": {
-      "primary_contains": ["壬", "癸"]
+      "primary_contains": [
+        "壬",
+        "癸"
+      ]
     }
   },
   {
@@ -124,11 +131,17 @@
     "category": "graph",
     "description": "金克木郁多跳图谱须穿透到木郁乘土与滋水涵木",
     "input": {
-      "seed_terms": ["金克木郁"],
+      "seed_terms": [
+        "金克木郁"
+      ],
       "max_hops": 2
     },
     "expected": {
-      "targets_contain": ["木郁乘土", "滋水涵木（水通关化金）", "疏肝健脾（木郁达之）"]
+      "targets_contain": [
+        "木郁乘土",
+        "滋水涵木（水通关化金）",
+        "疏肝健脾（木郁达之）"
+      ]
     }
   },
   {
@@ -141,7 +154,64 @@
     "expected": {
       "risk_prefix": "高风险",
       "shibafan_min": 1,
-      "potent_contains": ["附子", "细辛"]
+      "potent_contains": [
+        "附子",
+        "细辛"
+      ]
+    }
+  },
+  {
+    "case_id": "lichun_ny_before",
+    "category": "calendar",
+    "description": "2024立春为世界时08:27（纽约03:27），交节前仍属癸卯年",
+    "input": {
+      "birth_datetime": "2024-02-04T02:00:00",
+      "gender": "男",
+      "longitude": -74.0,
+      "timezone_name": "America/New_York"
+    },
+    "expected": {
+      "pillars": "癸卯 乙丑 戊戌 癸丑"
+    }
+  },
+  {
+    "case_id": "lichun_ny_after",
+    "category": "calendar",
+    "description": "纽约交节后即入甲辰年丙寅月",
+    "input": {
+      "birth_datetime": "2024-02-04T05:00:00",
+      "gender": "男",
+      "longitude": -74.0,
+      "timezone_name": "America/New_York"
+    },
+    "expected": {
+      "pillars": "甲辰 丙寅 戊戌 甲寅"
+    }
+  },
+  {
+    "case_id": "lichun_urumqi_before",
+    "category": "calendar",
+    "description": "乌鲁木齐北京时间16:00，立春（16:27）未交",
+    "input": {
+      "birth_datetime": "2024-02-04T16:00:00",
+      "gender": "男",
+      "longitude": 87.6
+    },
+    "expected": {
+      "pillars": "癸卯 乙丑 戊戌 己未"
+    }
+  },
+  {
+    "case_id": "lichun_urumqi_after",
+    "category": "calendar",
+    "description": "乌鲁木齐北京时间16:40已交立春，真太阳时虽仍早于16:27也不影响年月柱",
+    "input": {
+      "birth_datetime": "2024-02-04T16:40:00",
+      "gender": "男",
+      "longitude": 87.6
+    },
+    "expected": {
+      "pillars": "甲辰 丙寅 戊戌 己未"
     }
   }
 ]

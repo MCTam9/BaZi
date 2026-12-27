@@ -27,9 +27,11 @@ from .knowledge_graph import expand_elemental_web, seed_knowledge_base
 from .obsidian_bridge import (
     export_life_event_note,
     export_natal_canvas,
+    ensure_vault_ready,
     export_reading_note,
     init_vault,
 )
+from .reranker import rerank_groups
 from .tcm_safety import check_tcm_safety, scan_passages_safety
 from .timeline_chart import (
     build_fortune_timeseries,
@@ -42,7 +44,7 @@ mcp = MCPServer(
     name="bazi-tcm",
     instructions=(
         "你是八字、五行与中医综合推演引擎。所有排盘、节气、岁运、五运六气与典籍检索均由本地确定性工具完成。"
-        "回答任何日期或运势问题时，必须先调用 analyze_date，再调用 expand_elemental_web 进行二至三阶五行与病机传导扩展，"
+        "回答任何日期或运势问题时，必须先调用 analyze_date，再调用 expand_elemental_graph 进行二至三阶五行与病机传导扩展，"
         "随后用扩展出的关键词调用 search_classics 跨八字与中医典籍取证，并检查 find_similar_transits 个人验案。"
         "全程使用自然、严谨的简体中文，避免冗余拼音与英文翻译。"
     ),
@@ -59,7 +61,16 @@ def _boot_db():
 
 
 def _to_json(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, indent=2)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def _trim_decades(natal: dict[str, Any], target_date: str) -> dict[str, Any]:
+    """只保留目标日期所在大运及前后各一步，减少与问题无关的输出。"""
+    decades = natal["大运列表"]
+    day = target_date[:10]
+    current = sum(1 for d in decades if d["交运时刻"][:10] <= day) - 1
+    keep = decades[max(0, current - 1) : max(current, 0) + 2]
+    return {**natal, "大运列表": keep, "大运说明": "仅列当前及相邻大运；完整十步见 get_profile_info"}
 
 
 def _natal_from_profile(prof: dict[str, Any]) -> dict[str, Any]:
@@ -144,7 +155,7 @@ def get_profile_info(name: str = "") -> str:
 @mcp.tool()
 def analyze_date(profile_name: str, target_date: str) -> str:
     """
-    计算指定日期（YYYY-MM-DD 或 YYYY-MM-DDTHH:MM:SS）与命主原局的完整作用：
+    计算指定日期（YYYY-MM-DD 或 YYYY-MM-DDTHH:MM:SS，时刻按东八区）与命主原局的完整作用：
     包含四柱原局、大运流年流月流日、刑冲合害破与盲派宾主、五行流通与寒热燥湿调候、中医五运六气及同气相求共振。
     """
     conn = _boot_db()
@@ -164,7 +175,7 @@ def analyze_date(profile_name: str, target_date: str) -> str:
                     "用神备注": prof["yongshen_note"],
                     "体质备注": prof["constitution_note"],
                 },
-                "原局": natal,
+                "原局": _trim_decades(natal, target_date),
                 "岁运排盘": transit,
                 "五运六气": wuyun,
                 "五行力学": mechanics,
@@ -207,8 +218,10 @@ def search_classics(
     """
     conn = _boot_db()
     try:
+        diagnostics: dict[str, Any] = {}
         rows = search_passages(
             conn,
+            diagnostics=diagnostics,
             query=query,
             domain=domain or None,
             school=school or None,
@@ -221,7 +234,8 @@ def search_classics(
         return _to_json(
             {
                 "检索词": query,
-                "检索模式": mode,
+                "请求模式": mode,
+                **diagnostics,
                 "命中数量": len(rows),
                 "典籍条文": rows,
                 "中医安全护栏": safety,
@@ -260,7 +274,7 @@ def map_fortune_timeline(
 
         exported: dict[str, str] = {}
         if export_chart:
-            init_vault(conn=conn)
+            ensure_vault_ready(conn)
             html_path = export_timeline_html(profile_name, series_data)
             md_path = export_timeline_obsidian_md(profile_name, series_data)
             exported = {
@@ -320,7 +334,7 @@ def log_life_event(
 
         obsidian_note = ""
         if sync_obsidian:
-            init_vault(conn=conn)
+            ensure_vault_ready(conn)
             note_path = export_life_event_note(
                 profile_name=profile_name,
                 event_date=event_date,
@@ -400,7 +414,7 @@ def export_reading_to_obsidian(
         wuyun = calculate_wuyun_liuqi(target_date)
         mech = analyze_elemental_mechanics(natal, transit, wuyun)
 
-        init_vault(conn=conn)
+        ensure_vault_ready(conn)
         out_path = export_reading_note(
             profile_name=profile_name,
             target_date=target_date,
@@ -437,6 +451,7 @@ def compare_schools(profile_name: str, target_date: str) -> str:
 
         # 为各流派自动检索对应典籍佐证
         citations_by_school: dict[str, list[dict[str, Any]]] = {}
+        candidates: list[tuple[str, list[dict[str, Any]]]] = []
         school_queries = [
             ("格局派", "八字", " ".join(comparison["八字四派视角"]["格局派"]["检索关键词"])),
             ("调候派", "八字", " ".join(comparison["八字四派视角"]["调候派"]["检索关键词"])),
@@ -447,10 +462,14 @@ def compare_schools(profile_name: str, target_date: str) -> str:
             ("扶阳派", "中医", " ".join(comparison["中医四派视角"]["扶阳派"]["检索关键词"])),
         ]
         for school_tag, dom, q in school_queries:
-            hits = search_passages(conn, query=q, domain=dom, school=school_tag, limit=3)
+            hits = search_passages(conn, query=q, domain=dom, school=school_tag, limit=8, rerank=False)
             if not hits:
-                hits = search_passages(conn, query=q, domain=dom, limit=2)
-            citations_by_school[school_tag] = hits
+                hits = search_passages(conn, query=q, domain=dom, limit=8, rerank=False)
+            candidates.append((q, hits))
+        # 七个流派合并为一次精排，避免逐派重复推理
+        ranked, rerank_skipped = rerank_groups(candidates)
+        for (school_tag, _, _), hits in zip(school_queries, ranked):
+            citations_by_school[school_tag] = hits[:3]
 
         all_hits = [p for plist in citations_by_school.values() for p in plist]
         safety = scan_passages_safety(all_hits)
@@ -470,6 +489,7 @@ def compare_schools(profile_name: str, target_date: str) -> str:
                 },
                 "多流派对照框架": comparison,
                 "各流派典籍佐证": citations_by_school,
+                **({"典籍精排降级原因": rerank_skipped} if rerank_skipped else {}),
                 "个人验案流派校准": cal_summary,
                 "中医安全护栏": safety,
             }
@@ -500,12 +520,23 @@ def calibrate_profile_schools(profile_name: str) -> str:
 
 
 @mcp.tool()
-def corpus_status() -> str:
-    """查看本地古籍数据库、五行知识图谱、个人验案数量及支持抓取的维基文库书目。"""
+def corpus_status(detail: bool = False) -> str:
+    """查看本地古籍数据库（按领域与流派汇总）、五行知识图谱、个人验案数量。detail=True 时附全部书目与可抓取的维基文库书目。"""
     conn = _boot_db()
     try:
         stats = get_corpus_stats(conn)
-        stats["维基文库预置可抓取书目"] = list(WIKISOURCE_CATALOG.keys())
+        summary: dict[tuple[str, str], list[int]] = {}
+        for b in stats["典籍列表"]:
+            entry = summary.setdefault((b["领域"], b["流派"] or "未分类"), [0, 0])
+            entry[0] += 1
+            entry[1] += int(b["条文数"])
+        stats["领域流派汇总"] = [
+            {"领域": dom, "流派": sch, "书目数": n, "条文数": cnt} for (dom, sch), (n, cnt) in summary.items()
+        ]
+        if detail:
+            stats["维基文库预置可抓取书目"] = list(WIKISOURCE_CATALOG.keys())
+        else:
+            del stats["典籍列表"]
         return _to_json(stats)
     finally:
         conn.close()

@@ -382,14 +382,30 @@ def seed_knowledge_base(conn: sqlite3.Connection) -> dict[str, int]:
     return {"nodes": len(all_nodes_data), "edges": len(all_edges_data), "seed_books": len(SEED_CLASSICS)}
 
 
+def _match_seed_nodes(seed: str, all_nodes: dict[str, dict[str, Any]]) -> list[str]:
+    """逐级匹配起点：名称全等 → 关键词全等 → 名称互含；前一级命中即止，避免“木”等单字牵出大片节点。"""
+    tiers = (
+        lambda nd: seed == nd["名称"],
+        lambda nd: seed in nd["关键词"],
+        lambda nd: seed in nd["名称"] or nd["名称"] in seed,
+    )
+    for matches in tiers:
+        hits = [nid for nid, nd in all_nodes.items() if matches(nd)]
+        if hits:
+            return hits
+    return []
+
+
 def expand_elemental_web(
     conn: sqlite3.Connection,
     seed_terms: list[str],
     max_hops: int = 2,
+    max_paths: int = 60,
 ) -> dict[str, Any]:
     """
     基于 SQLite 知识图谱进行多跳扩展（GraphRAG）：
     从命盘推导机制或五行/病机出发，穿透 1-3 阶生克、传变、母子相及、反侮与调候治法。
+    路径按阶数、再按关系权重排序，最多返回 max_paths 条。
     """
     norm_seeds = [to_simplified(s).strip() for s in seed_terms if s and s.strip()]
     if not norm_seeds:
@@ -407,55 +423,67 @@ def expand_elemental_web(
         for r in conn.execute("SELECT * FROM kg_nodes").fetchall()
     }
 
-    # 匹配起点节点（名称包含或关键词命中）
+    # 匹配起点节点
     start_ids: list[str] = []
     for s in norm_seeds:
-        for nid, nd in all_nodes.items():
-            if s == nd["名称"] or s in nd["名称"] or nd["名称"] in s or s in nd["关键词"]:
-                if nid not in start_ids:
-                    start_ids.append(nid)
+        for nid in _match_seed_nodes(s, all_nodes):
+            if nid not in start_ids:
+                start_ids.append(nid)
 
     # 构图（双向可查，记录方向）
-    adj: dict[str, list[tuple[str, str, str, str]]] = {nid: [] for nid in all_nodes}
-    for row in conn.execute("SELECT source_id, target_id, relation, note FROM kg_edges").fetchall():
+    adj: dict[str, list[tuple[str, str, str, str, float]]] = {nid: [] for nid in all_nodes}
+    for row in conn.execute("SELECT source_id, target_id, relation, note, weight FROM kg_edges").fetchall():
         src, dst, rel, note = row["source_id"], row["target_id"], row["relation"], row["note"]
         if src in adj and dst in adj:
-            adj[src].append((dst, rel, "正向", note))
-            adj[dst].append((src, f"被{rel}", "反向", note))
+            adj[src].append((dst, rel, "正向", note, row["weight"]))
+            adj[dst].append((src, f"被{rel}", "反向", note, row["weight"]))
 
     visited_hop: dict[str, int] = {nid: 0 for nid in start_ids}
     queue: deque[tuple[str, int]] = deque((nid, 0) for nid in start_ids)
-    paths: list[dict[str, str]] = []
+    found: list[tuple[int, float, str, str, dict[str, str]]] = []
     seen_edges: set[tuple[str, str, str]] = set()
 
     while queue:
         curr, hop = queue.popleft()
         if hop >= max_hops:
             continue
-        for nxt, rel, direction, note in adj.get(curr, []):
+        for nxt, rel, direction, note, weight in adj.get(curr, []):
             # 反向仅在 0->1 跳探索核心关联，避免在通用五行节点间爆炸
             if direction == "反向" and hop >= 1:
                 continue
             edge_key = (curr, nxt, rel)
             if edge_key not in seen_edges:
                 seen_edges.add(edge_key)
-                paths.append(
-                    {
+                found.append(
+                    (hop + 1, -weight, curr, nxt, {
                         "阶数": f"第{hop + 1}阶",
                         "起点": all_nodes[curr]["名称"],
                         "关系": rel,
                         "终点": all_nodes[nxt]["名称"],
                         "机理说明": note,
-                    }
+                    })
                 )
             if nxt not in visited_hop:
                 visited_hop[nxt] = hop + 1
                 queue.append((nxt, hop + 1))
 
+    # 每条路径的起点都是种子或上一阶节点；截断后只保留仍能从种子连通的部分
+    found.sort(key=lambda x: (x[0], x[1]))
+    reachable = set(start_ids)
+    paths: list[dict[str, str]] = []
+    for _, _, curr, nxt, path in found:
+        if len(paths) >= max_paths:
+            break
+        if curr in reachable:
+            paths.append(path)
+            reachable.add(nxt)
+
     layers: dict[str, list[dict[str, Any]]] = {}
     search_keywords: list[str] = []
 
     for nid, hop in sorted(visited_hop.items(), key=lambda x: (x[1], x[0])):
+        if nid not in reachable:
+            continue
         layer_name = "核心起点" if hop == 0 else f"第{hop}阶延伸关联"
         nd = all_nodes[nid]
         layers.setdefault(layer_name, []).append(
@@ -477,6 +505,7 @@ def expand_elemental_web(
         "输入词条": norm_seeds,
         "匹配起点": [all_nodes[i]["名称"] for i in start_ids],
         "多跳传导路径": paths,
+        **({"省略路径数": len(found) - len(paths)} if len(found) > len(paths) else {}),
         "关联节点分层": layers,
         "建议典籍检索词": prioritized[:24],
     }

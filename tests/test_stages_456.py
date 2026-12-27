@@ -1,4 +1,4 @@
-"""阶段 4–6 单元测试与 10 组黄金回归测试集（tests/golden_cases.json）。"""
+"""阶段 4–6 单元测试与 14 组黄金回归测试集（tests/golden_cases.json）。"""
 
 import json
 from pathlib import Path
@@ -119,7 +119,7 @@ def test_stage6_school_calibration(tmp_path: Path):
 def test_golden_cases_regression(tmp_path: Path):
     golden_path = Path(__file__).parent / "golden_cases.json"
     cases = json.loads(golden_path.read_text(encoding="utf-8"))
-    assert len(cases) == 10
+    assert len(cases) == 14
 
     conn = get_connection(tmp_path / "golden.db")
     init_db(conn)

@@ -63,30 +63,28 @@ class Qwen3MLXReranker:
 
     def score_pairs(
         self,
-        query: str,
-        documents: list[str],
+        pairs: list[tuple[str, str]],
         instruction: str = QUERY_INSTRUCTION,
-        max_tokens: int = 560,
+        max_tokens: int = 720,
         batch_size: int = 8,
     ) -> list[float]:
-        """对 (query, doc) 列表打分，返回 [0.0, 1.0] 相关概率列表。"""
-        if not documents:
+        """对 (query, doc) 列表打分，返回 [0.0, 1.0] 相关概率列表；不同查询可混在同一批。"""
+        if not pairs:
             return []
 
         mx = self._mx
-        simp_q = to_simplified(query).strip()
         budget = max(64, max_tokens - len(self._prefix_ids) - len(self._suffix_ids))
 
         seq_list: list[tuple[int, list[int]]] = []
-        for idx, doc in enumerate(documents):
-            body = f"<Instruct>: {instruction}\n<Query>: {simp_q}\n<Document>: {doc}"
+        for idx, (query, doc) in enumerate(pairs):
+            body = f"<Instruct>: {instruction}\n<Query>: {to_simplified(query).strip()}\n<Document>: {doc}"
             body_ids = self._encode_no_special(body)[:budget]
             full_ids = self._prefix_ids + body_ids + self._suffix_ids
             seq_list.append((idx, full_ids))
 
         # 按长度排序并右填充，因果掩码保证末尾真实 token logits 等价
         seq_list.sort(key=lambda x: len(x[1]))
-        scores = [0.0] * len(documents)
+        scores = [0.0] * len(pairs)
 
         for i in range(0, len(seq_list), batch_size):
             chunk = seq_list[i : i + batch_size]
@@ -116,36 +114,46 @@ def get_reranker(model_name: str = DEFAULT_RERANK_MODEL) -> Qwen3MLXReranker:
     return _RERANKER_CACHE[model_name]
 
 
-def rerank_candidates(
-    query: str,
-    candidates: list[dict[str, Any]],
+# 精排相关度低于此值的条文标为“弱相关”，仍保留供参考
+WEAK_RELEVANCE = 0.1
+# 馆藏条文最长 450 字，留足余量以便整条参与精排
+MAX_DOC_CHARS = 600
+
+
+def rerank_groups(
+    groups: list[tuple[str, list[dict[str, Any]]]],
     model_name: str = DEFAULT_RERANK_MODEL,
-) -> list[dict[str, Any]]:
+) -> tuple[list[list[dict[str, Any]]], str | None]:
     """
-    对检索候选列表执行交叉注意力精排；无 GPU 或加载失败时自动平滑跳过返回原序。
+    将多组（查询, 候选）合并为一次按长度分桶的精排，返回（各组重排结果, 未精排原因）。
+    无 GPU 或加载失败时保持各组原序，并说明原因。
     """
     global _RERANKER_DISABLED_REASON
-    if not candidates or _RERANKER_DISABLED_REASON is not None:
-        return candidates
+    originals = [cands for _, cands in groups]
+    pairs = [(q, f"《{c['书名']}·{c['章节']}》{c['文本'][:MAX_DOC_CHARS]}") for q, cands in groups for c in cands]
+    if not pairs:
+        return originals, None
+    if _RERANKER_DISABLED_REASON is not None:
+        return originals, f"精排不可用：{_RERANKER_DISABLED_REASON}"
 
     try:
-        reranker = get_reranker(model_name)
-        docs = [f"《{c['书名']}·{c['章节']}》{c['文本'][:380]}" for c in candidates]
-        scores = reranker.score_pairs(query, docs)
+        scores = iter(get_reranker(model_name).score_pairs(pairs))
     except Exception as exc:
-        msg = str(exc)
-        if "No Metal device" in msg:
-            _RERANKER_DISABLED_REASON = msg
-        return candidates
+        if "No Metal device" in str(exc):
+            _RERANKER_DISABLED_REASON = str(exc)
+        return originals, f"精排失败：{exc}"
 
-    enriched: list[tuple[float, dict[str, Any]]] = []
-    for rank, (cand, rscore) in enumerate(zip(candidates, scores), start=1):
-        item = dict(cand)
-        item["精排相关度"] = rscore
-        # 融合原 RRF 排名与交叉注意力精排分（精排权重占主导，兼顾字面与语义）
-        base_rank_score = 1.0 / (10.0 + rank)
-        combined = rscore * 0.85 + base_rank_score * 1.5
-        enriched.append((combined, item))
-
-    enriched.sort(key=lambda x: (-x[0], -x[1].get("精排相关度", 0.0)))
-    return [doc for _, doc in enriched]
+    results: list[list[dict[str, Any]]] = []
+    for cands in originals:
+        enriched: list[tuple[float, dict[str, Any]]] = []
+        for rank, cand in enumerate(cands, start=1):
+            rscore = next(scores)
+            item = dict(cand)
+            item["精排相关度"] = rscore
+            if rscore < WEAK_RELEVANCE:
+                item["相关性提示"] = "弱相关"
+            # 融合原 RRF 排名与交叉注意力精排分（精排权重占主导，兼顾字面与语义）
+            enriched.append((rscore * 0.85 + 1.5 / (10.0 + rank), item))
+        enriched.sort(key=lambda x: (-x[0], -x[1]["精排相关度"]))
+        results.append([doc for _, doc in enriched])
+    return results, None

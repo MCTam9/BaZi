@@ -405,13 +405,17 @@ def search_passages(
     limit: int = 12,
     mode: str = "hybrid",
     rerank: bool = True,
+    diagnostics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """
     繁简互通多路混合检索：
     - mode="hybrid"（默认）：预收敛书目 ID + FTS5 trigram + tags_fts 短词倒排 + Qwen3 本地语义向量（RRF 融合）+ 可选 Qwen3-Reranker 交叉精排；
     - mode="lexical"：仅词法倒排检索；
     - mode="vector"：仅语义向量检索（索引未构建时自动回退至词法检索）。
+    传入 diagnostics 字典时，写入「实际检索模式」「是否精排」与「降级原因」。
     """
+    diag = diagnostics if diagnostics is not None else {}
+    diag.update({"实际检索模式": "lexical", "是否精排": False, "降级原因": []})
     norm_query = to_simplified(query).strip()
     terms = [t for t in re.split(r"[\s,，、;；/+]+", norm_query) if t]
 
@@ -459,8 +463,15 @@ def search_passages(
                     min_similarity=0.30,
                     index_path=idx_path,
                 )
-        except Exception:
+                if not vec_hits:
+                    diag["降级原因"].append("语义向量无命中（所选范围可能尚未建立向量）")
+            else:
+                diag["降级原因"].append("向量索引未构建")
+        except Exception as exc:
             vec_hits = []
+            diag["降级原因"].append(f"向量检索失败：{exc}")
+    if vec_hits:
+        diag["实际检索模式"] = mode
 
     if mode == "vector" and vec_hits:
         vec_map = _fetch_passages_by_ids(conn, [pid for pid, _ in vec_hits[:limit]])
@@ -620,11 +631,14 @@ def search_passages(
     candidates = [doc for _, doc in fused[: max(limit * 2, 16)]]
     if rerank and mode in ("hybrid", "vector") and vec_hits and candidates:
         try:
-            from .reranker import rerank_candidates
+            from .reranker import rerank_groups
 
-            candidates = rerank_candidates(norm_query, candidates)
-        except Exception:
-            pass
+            (candidates,), reason = rerank_groups([(norm_query, candidates)])
+            diag["是否精排"] = reason is None
+            if reason:
+                diag["降级原因"].append(reason)
+        except Exception as exc:
+            diag["降级原因"].append(f"精排失败：{exc}")
     return candidates[:limit]
 
 

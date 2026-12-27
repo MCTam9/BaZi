@@ -247,13 +247,25 @@ def _format_frontmatter(props: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def ensure_vault_ready(conn: sqlite3.Connection, vault_path: Path | None = None) -> None:
+    """导出笔记前的轻量检查：仓库已初始化则不做任何写入，否则执行一次完整初始化。"""
+    content_dir = get_content_dir(vault_path)
+    has_cards = any((content_dir / "概念卡片").glob("*/*.md"))
+    if not has_cards or not (content_dir / "运势与验案.base").exists():
+        init_vault(vault_path=vault_path, conn=conn)
+
+
 def init_vault(
     vault_path: Path | None = None,
     conn: sqlite3.Connection | None = None,
     refresh_concepts: bool = False,
     subfolder: str | None = None,
+    refresh_base: bool = False,
 ) -> dict[str, str]:
-    """初始化 Obsidian 仓库目录结构、Bases 视图与知识图谱概念卡片。"""
+    """
+    初始化 Obsidian 仓库目录结构、Bases 视图与知识图谱概念卡片。
+    已存在的 .base 看板可能含用户改动，仅在 refresh_base=True 时覆盖。
+    """
     vp = get_vault_path(vault_path)
     sub = get_vault_subfolder(subfolder, vault_path)
     content_dir = vp / sub if sub else vp
@@ -357,7 +369,8 @@ views:
       - 寒热燥湿
       - 机制标签
 """
-    base_file.write_text(base_yaml, encoding="utf-8")
+    if refresh_base or not base_file.exists():
+        base_file.write_text(base_yaml, encoding="utf-8")
 
     # 2. 若传入数据库连接，则同步核心五行/病机概念卡片，构建干净的 Obsidian 关系图谱
     synced_concepts = 0
