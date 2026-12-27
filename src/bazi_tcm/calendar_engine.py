@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from tyme4py.eightchar import ChildLimit
+from tyme4py.eightchar import ChildLimit, EightChar
 from tyme4py.eightchar.provider.impl import DefaultEightCharProvider, LunarSect2EightCharProvider
 from tyme4py.enums import Gender
 from tyme4py.lunar import LunarHour
@@ -100,6 +100,38 @@ def to_true_solar_time(
     }
 
 
+_BEIJING = timezone(timedelta(hours=8))
+
+
+def to_beijing_time(dt: datetime, timezone_name: str = "Asia/Shanghai", auto_dst: bool = True) -> datetime:
+    """
+    将出生地民用时换算为东八区标准时（无时区标记），用于与 tyme4py 的节气交接时刻比较。
+    节气是全球同一瞬间，年柱、月柱与起运必须按绝对时刻判定，不能用真太阳时。
+    auto_dst=False 表示输入时间已是标准时，不再扣除夏令时。
+    """
+    aware = dt
+    if aware.tzinfo is None:
+        try:
+            aware = dt.replace(tzinfo=ZoneInfo(timezone_name))
+        except Exception:
+            aware = dt.replace(tzinfo=_BEIJING)
+    if not auto_dst:
+        std_offset = (aware.utcoffset() or timedelta(0)) - (aware.dst() or timedelta(0))
+        aware = aware.replace(tzinfo=timezone(std_offset))
+    return aware.astimezone(_BEIJING).replace(tzinfo=None)
+
+
+def _to_solar_time(dt: datetime) -> SolarTime:
+    return SolarTime.from_ymd_hms(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+
+
+def _add_years(dt: datetime, years: int) -> datetime:
+    try:
+        return dt.replace(year=dt.year + years)
+    except ValueError:  # 2月29日遇平年
+        return dt.replace(year=dt.year + years, month=3, day=1)
+
+
 def _describe_pillar(label: str, gan_zhi: str, day_stem: str, sound: str = "", kong_wang: list[str] | None = None) -> dict[str, Any]:
     stem, branch = gan_zhi[0], gan_zhi[1]
     hidden = []
@@ -163,14 +195,10 @@ def calculate_natal_chart(
         auto_dst=auto_dst,
     )
 
-    st = SolarTime.from_ymd_hms(
-        solar_dt.year,
-        solar_dt.month,
-        solar_dt.day,
-        solar_dt.hour,
-        solar_dt.minute,
-        solar_dt.second,
-    )
+    # 日柱、时柱取当地真太阳时；年柱、月柱、节气与起运取绝对时刻（东八区）
+    st = _to_solar_time(solar_dt)
+    term_dt = to_beijing_time(dt, timezone_name=timezone_name, auto_dst=auto_dst)
+    term_st = _to_solar_time(term_dt)
 
     # 通过 LunarHour.provider 精确切换早晚子时口径，并在退出时恢复默认避免全局状态污染
     use_sect2 = zi_sect in ("夜子时不换日", "晚子时不换日", "sect2")
@@ -178,10 +206,12 @@ def calculate_natal_chart(
     prev_provider = LunarHour.provider
     try:
         LunarHour.provider = LunarSect2EightCharProvider() if use_sect2 else DefaultEightCharProvider()
-        ec = st.get_lunar_hour().get_eight_char()
+        local_ec = st.get_lunar_hour().get_eight_char()
     finally:
         LunarHour.provider = prev_provider
 
+    term_hour = term_st.get_sixty_cycle_hour()
+    ec = EightChar(term_hour.get_year(), term_hour.get_month(), local_ec.get_day(), local_ec.get_hour())
     sd = st.get_solar_day()
 
     year_sc = ec.get_year()
@@ -222,8 +252,12 @@ def calculate_natal_chart(
     ]
 
     gender_enum = _parse_gender(gender)
-    cl = ChildLimit(st, gender_enum)
+    cl = ChildLimit(term_st, gender_enum)
     start_df = cl.get_start_decade_fortune()
+    et = cl.get_end_time()
+    fortune_start = datetime(
+        et.get_year(), et.get_month(), et.get_day(), et.get_hour(), et.get_minute(), et.get_second()
+    )
     decade_fortunes = []
     for i in range(10):
         df = start_df.next(i)
@@ -238,6 +272,8 @@ def calculate_natal_chart(
                 "结束虚岁": df.get_end_age(),
                 "起始年份": start_year,
                 "结束年份": start_year + 9,
+                "交运时刻": _add_years(fortune_start, i * 10).isoformat(sep=" "),
+                "换运时刻": _add_years(fortune_start, (i + 1) * 10).isoformat(sep=" "),
                 "柱详情": _describe_pillar(
                     f"第{i + 1}步大运",
                     sc.get_name(),
@@ -247,8 +283,9 @@ def calculate_natal_chart(
             }
         )
 
-    term = sd.get_term()
-    term_day = sd.get_term_day()
+    term = term_st.get_term()
+    term_start_day = term.get_julian_day().get_solar_time().get_solar_day()
+    term_day_no = term_st.get_solar_day().subtract(term_start_day) + 1
     lunar_day = sd.get_lunar_day()
 
     natal_dict: dict[str, Any] = {
@@ -256,9 +293,10 @@ def calculate_natal_chart(
         "早晚子时口径": canonical_zi_sect,
         "真太阳时信息": tst_info,
         "公历": solar_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "节气判定时刻（东八区）": term_dt.strftime("%Y-%m-%d %H:%M:%S"),
         "农历": str(lunar_day),
-        "节气": f"{term.get_name()}第{term_day.get_day_index() + 1}天",
-        "人元司令分野": str(sd.get_hide_heaven_stem_day()),
+        "节气": f"{term.get_name()}第{term_day_no}天",
+        "人元司令分野": str(term_st.get_solar_day().get_hide_heaven_stem_day()),
         "日主": day_stem,
         "日主五行": STEM_INFO[day_stem]["element"],
         "日主阴阳": STEM_INFO[day_stem]["yinyang"],
@@ -284,7 +322,10 @@ def calculate_transit_pillars(
     natal_chart: dict[str, Any],
     target_date: str,
 ) -> dict[str, Any]:
-    """计算指定日期（或日期时间）的大运、流年、流月、流日（及流时）。"""
+    """
+    计算指定日期（或日期时间，按东八区民用时）的大运、流年、流月、流日（及流时）。
+    仅给日期时，交节当日整日视为已交节；给出时刻时，精确到交节、换日与交运时刻。
+    """
     has_time = "T" in target_date or " " in target_date
     if has_time:
         dt = datetime.fromisoformat(target_date)
@@ -293,18 +334,24 @@ def calculate_transit_pillars(
 
     st = SolarTime.from_ymd_hms(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
     sd = st.get_solar_day()
-    scd = sd.get_sixty_cycle_day()
     day_stem = natal_chart["日主"]
+    if has_time:
+        sch = st.get_sixty_cycle_hour()
+        scd = sch.get_sixty_cycle_day()
+    else:
+        scd = sd.get_sixty_cycle_day()
 
     year_sc = scd.get_year()
     month_sc = scd.get_month()
     day_sc = scd.get_sixty_cycle()
+    if has_time and natal_chart.get("早晚子时口径") == "夜子时不换日":
+        day_sc = sd.get_lunar_day().get_sixty_cycle()
 
-    # 按干支历年份（立春换年）匹配当前大运
+    # 按精确交运时刻匹配当前大运
     gz_year = scd.get_sixty_cycle_month().get_sixty_cycle_year().get_year()
     active_decade = None
     for df in natal_chart["大运列表"]:
-        if df["起始年份"] <= gz_year <= df["结束年份"]:
+        if datetime.fromisoformat(df["交运时刻"]) <= dt < datetime.fromisoformat(df["换运时刻"]):
             active_decade = df
             break
 
@@ -325,7 +372,7 @@ def calculate_transit_pillars(
     )
 
     if has_time:
-        hour_sc = st.get_sixty_cycle_hour().get_sixty_cycle()
+        hour_sc = sch.get_sixty_cycle()
         transit_pillars.append(
             _describe_pillar("流时", hour_sc.get_name(), day_stem, sound=hour_sc.get_sound().get_name())
         )
@@ -340,9 +387,11 @@ def calculate_transit_pillars(
         "当前节气": term.get_name(),
         "节气第几天": term_day.get_day_index() + 1,
         "当前大运": (
-            f"{active_decade['干支']}（{active_decade['起始年份']}-{active_decade['结束年份']}）"
+            f"{active_decade['干支']}（{active_decade['交运时刻'][:10]} 至 {active_decade['换运时刻'][:10]}）"
             if active_decade
-            else "未起运或超出十步大运"
+            else "未起运"
+            if dt < datetime.fromisoformat(natal_chart["大运列表"][0]["交运时刻"])
+            else "超出十步大运"
         ),
         "流年干支": year_sc.get_name(),
         "流月干支": month_sc.get_name(),
