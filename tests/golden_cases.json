@@ -1,0 +1,147 @@
+[
+  {
+    "case_id": "dst_1988_sect2",
+    "category": "calendar",
+    "description": "1988年中国夏令时期间 00:30 出生，按夜子时不换日口径应回拨至 1988-07-14 23:30",
+    "input": {
+      "birth_datetime": "1988-07-15T00:30:00",
+      "gender": "男",
+      "longitude": 120.0,
+      "timezone_name": "Asia/Shanghai",
+      "auto_dst": true,
+      "zi_sect": "夜子时不换日"
+    },
+    "expected": {
+      "dst_applied": true,
+      "dst_offset_minutes": -60.0,
+      "zi_sect": "夜子时不换日",
+      "pillars": "戊辰 己未 庚午 戊子"
+    }
+  },
+  {
+    "case_id": "dst_1988_23switch",
+    "category": "calendar",
+    "description": "同上时间按 23点换日口径，日柱应切为次日辛未",
+    "input": {
+      "birth_datetime": "1988-07-15T00:30:00",
+      "gender": "男",
+      "longitude": 120.0,
+      "timezone_name": "Asia/Shanghai",
+      "auto_dst": true,
+      "zi_sect": "23点换日"
+    },
+    "expected": {
+      "dst_applied": true,
+      "dst_offset_minutes": -60.0,
+      "zi_sect": "23点换日",
+      "pillars": "戊辰 己未 辛未 戊子"
+    }
+  },
+  {
+    "case_id": "ny_west_dst",
+    "category": "calendar",
+    "description": "北美纽约夏季出生自动推导基准经线 -75.0 并扣减夏令时",
+    "input": {
+      "birth_datetime": "1995-07-15T12:00:00",
+      "gender": "女",
+      "longitude": -74.0,
+      "timezone_name": "America/New_York",
+      "auto_dst": true,
+      "zi_sect": "23点换日"
+    },
+    "expected": {
+      "dst_applied": true,
+      "standard_meridian": -75.0
+    }
+  },
+  {
+    "case_id": "lichun_boundary",
+    "category": "transit",
+    "description": "2026年立春前后流年干支从乙巳切换至丙午",
+    "input": {
+      "birth_datetime": "1990-05-15T14:30:00",
+      "gender": "男",
+      "before_date": "2026-02-01",
+      "after_date": "2026-02-10"
+    },
+    "expected": {
+      "before_year": "乙巳",
+      "after_year": "丙午"
+    }
+  },
+  {
+    "case_id": "qiongtong_winter_jia",
+    "category": "tiaohou",
+    "description": "冬月甲木水冷木冻，穷通调候必含丁、庚、丙",
+    "input": {
+      "day_stem": "甲",
+      "month_branch": "子"
+    },
+    "expected": {
+      "primary_contains": ["丁", "庚", "丙"]
+    }
+  },
+  {
+    "case_id": "qiongtong_summer_geng",
+    "category": "tiaohou",
+    "description": "仲夏庚金火炎熔金，穷通调候必取壬癸水",
+    "input": {
+      "day_stem": "庚",
+      "month_branch": "午"
+    },
+    "expected": {
+      "primary_contains": ["壬", "癸"]
+    }
+  },
+  {
+    "case_id": "wuyun_bingwu_2026",
+    "category": "wuyun",
+    "description": "2026丙午年五运六气：水运太过、少阴君火司天、阳明燥金在泉",
+    "input": {
+      "target_date": "2026-06-21"
+    },
+    "expected": {
+      "year_gz": "丙午",
+      "zhongyun": "水运太过",
+      "sitian": "少阴君火",
+      "zaiquan": "阳明燥金"
+    }
+  },
+  {
+    "case_id": "wuyun_dahan_advance",
+    "category": "wuyun",
+    "description": "大寒节气起已提前交入下一年五运六气（2026-01-25 已属丙午运气）",
+    "input": {
+      "target_date": "2026-01-25"
+    },
+    "expected": {
+      "year_gz": "丙午",
+      "current_step": "初之气"
+    }
+  },
+  {
+    "case_id": "kg_multihop_metal_wood",
+    "category": "graph",
+    "description": "金克木郁多跳图谱须穿透到木郁乘土与滋水涵木",
+    "input": {
+      "seed_terms": ["金克木郁"],
+      "max_hops": 2
+    },
+    "expected": {
+      "targets_contain": ["木郁乘土", "滋水涵木（水通关化金）", "疏肝健脾（木郁达之）"]
+    }
+  },
+  {
+    "case_id": "safety_shibafan_fuzi_banxia",
+    "category": "safety",
+    "description": "炮附子配法半夏应命中十八反并标记高风险与峻药警示",
+    "input": {
+      "text": "处方参考：炮附子配法半夏，再加细辛。"
+    },
+    "expected": {
+      "risk_prefix": "高风险",
+      "shibafan_min": 1,
+      "potent_contains": ["附子", "细辛"]
+    }
+  }
+]

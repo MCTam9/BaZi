@@ -1,0 +1,36 @@
+[project]
+name = "bazi-tcm-mcp"
+version = "0.1.0"
+description = "Deterministic BaZi, WuXing, WuYunLiuQi & TCM classical literature MCP server with Elemental Knowledge Graph and Obsidian integration"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "tyme4py>=1.3.0",
+    "mcp>=1.6.0",
+    "opencc-python-reimplemented>=0.1.7",
+    "httpx>=0.27.0",
+    "mlx>=0.32.2",
+    "mlx-lm>=0.32.0",
+    "usearch>=2.20.0",
+    "numpy>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+bazi-tcm-mcp = "bazi_tcm.server:main"
+bazi-tcm-ingest = "bazi_tcm.ingest:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bazi_tcm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,108 @@
+# AGENTS.md — 八字 · 五行 · 中医知识库与 MCP 助手操作规范
+
+本文件用于指导接入本仓库的 AI 助手（Claude、Gemini、Antigravity 等）如何正确调用本地工具、读写数据库与 Obsidian 仓库，并输出高质量的多阶五行推演与多流派对比分析。
+
+---
+
+## 1. 语言与表达规范（硬性要求）
+
+- **全简体中文输出**：面向用户的排盘报告、推演分析、流派对比、Obsidian 笔记与验案记录均使用自然、严谨的**简体中文**。
+- **避免冗余拼音与英文翻译**：直接使用传统术语（如`甲木`、`正官`、`木郁乘土`、`太阴湿土司天`、`刑冲合害`），不要写成 `Jia Wood (甲木)` 或附带不必要的拼音/英文直译。
+- **严禁口算历法**：绝不靠模型记忆推算干支、节气交接、真太阳时、大运起运或五运六气——所有时间与盘面计算必须通过本项目的确定性 MCP 工具完成。
+
+---
+
+## 2. 项目数据架构与边界
+
+```text
+/Users/Vincent/Code/BaZi/
+├── data/bazi_tcm.db          # SQLite 主库（命主档案、古籍全文 FTS5、五行中医知识图谱、个人验案）
+├── vault/                    # Obsidian 仓库（命盘画布、概念卡片、推演记录、个人验案、运势与验案.base）
+├── src/bazi_tcm/             # 核心代码
+│   ├── calendar_engine.py    # tyme4py 历史夏令时还原、早晚子时、真太阳时、四柱、大运流年流月流日
+│   ├── qiongtong_shensha.py  # 穷通宝鉴 120 组调候字典与 14 项核心断疾/应期神煞
+│   ├── wuyun_liuqi.py        # 中医五运六气（中运、司天、在泉、六步主客气、同化格局）
+│   ├── elemental_engine.py   # 五行力学、寒热燥湿调候、流通阻滞、反侮亢害、八字/中医多流派对照
+│   ├── knowledge_graph.py    # 2–3 跳五行中医知识图谱（GraphRAG，含 kg_expanded_data.py 共 170+ 节点 / 330+ 关系）
+│   ├── vector_engine.py      # Apple Silicon MLX Qwen3-Embedding-0.6B + usearch HNSW 向量检索引擎
+│   ├── reranker.py           # 本地 Qwen3-Reranker-0.6B-4bit 交叉注意力精排引擎
+│   ├── db.py                 # SQLite + FTS5 trigram + tags_fts + 向量 RRF 三路混合检索 + opencc 繁简互通
+│   ├── ingest.py             # 维基文库抓取、本地文献导入、JSONL 分片导入与向量建库 CLI
+│   ├── obsidian_bridge.py    # Obsidian 分类概念卡片、笔记、.base 看板、.canvas 画布与馆藏总目导出
+│   ├── timeline_chart.py     # 阶段 4：运势与寒暖体质曲线（离线交互 HTML + Obsidian Mermaid）
+│   ├── tcm_safety.py         # 阶段 5：十八反/十九畏/峻药/妊娠慎用确定性安全护栏
+│   ├── calibration.py        # 阶段 6：个人验案八大流派历史吻合度校准
+│   └── server.py             # 本地 MCP 服务器入口（13 个确定性工具 + 1 个深度推演提示词）
+└── tests/                    # 单元测试
+```
+
+**边界原则**：
+- 海量古籍原文始终存放在 `data/bazi_tcm.db`，不要把整本古籍拆成上千个 `.md` 文件塞进 `vault/`。
+- `vault/` 仅保存精炼后的命盘画布（`命盘档案/`）、知识图谱核心概念卡片（`概念卡片/`）、用户确认导出的推演报告（`推演记录/`）、个人实证记录（`个人验案/`）以及统一视图 `运势与验案.base`。
+
+---
+
+## 3. 多人命主管理规范
+
+系统原生支持**任意数量命主档案**（按 `name` 隔离存储与检索）：
+
+1. 开始推演前，若用户未指明对象，先调用 `get_profile_info()` 查看已有命主列表；若库中存在多人，主动确认要查询哪一位。
+2. 新建或更新命主时调用 `save_profile(name, birth_datetime, gender, longitude, ...)`：
+   - 尽量确认出生城市经度以启用真太阳时；
+   - 若用户已有自定的用神或体质判断，写入 `yongshen_note` 与 `constitution_note`；
+   - 默认会同步生成 `vault/命盘档案/<命主>_五行命局.canvas`。
+3. 个人验案（`log_life_event` / `find_similar_transits`）与 Obsidian 导出文件均按命主姓名独立隔离（文件名含日期与命主名，并在 `运势与验案.base` 中支持「按命主分组总览」）。
+
+---
+
+## 4. 标准深度推演工作流（禁止表面化联想）
+
+当用户询问某一日期、月份、流年或身体/运势问题时，**必须按以下顺序联动工具**，穿透表面生克，挖掘二至三阶五行与中医联动：
+
+1. **精准排盘**：调用 `analyze_date(profile_name, target_date)`（若看多年/全年趋势，先调用 `map_fortune_timeline` 锁定关键节点，再对重点年份/月份调 `analyze_date`）。
+2. **多跳传导扩展**：将第 1 步输出的 `衍生病机与命理机制标签` 及偏旺/偏弱五行传入 `expand_elemental_graph(seed_terms=..., max_hops=2)`，获取：
+   - 一阶显性生克/战克；
+   - 二阶传变（如 `金克木郁` → `木郁乘土` / `水不涵木`）；
+   - 通关与调候治法枢纽及跨领域检索词。
+3. **多流派对比与典籍取证**：
+   - 调用 `compare_schools(profile_name, target_date)` 获取八字四派（格局派、调候派、旺衰派、盲派）与中医四派（内经运气派、经方六经派、补土派、扶阳派）的结构化对照框架与对应典籍佐证；
+   - 使用第 2 步扩展出的关键词补充调用 `search_classics(query, domain, school)`，支持繁体/简体任意检索。
+4. **实证验案回溯**：调用 `find_similar_transits(profile_name, target_date)`，核查该命主历史上相同机制或干支引动时实际发生过的事件或体质反应。
+5. **结构化呈现**：
+   - 先给出盘面事实（原局、岁运、五运六气、寒热燥湿）；
+   - 展开多阶五行传导链与五运六气“同气相求”共振；
+   - **明确分列不同流派观点对比**（共识在哪里、分歧在哪里、为何分歧，例如旺衰派与调候派先后之别、格局成败与盲派宾主穿害之别），切忌把冲突流派揉成含糊结论；
+   - 所有古籍引用必须注明**书名、章节与流派**；
+   - 结尾询问是否调用 `export_reading_to_obsidian` 存入 Obsidian，或调用 `log_life_event` 记录新验案。
+
+---
+
+## 5. Obsidian 协作与 CLI 使用说明
+
+- 写入推演报告或验案优先调用 MCP 工具 `export_reading_to_obsidian` 与 `log_life_event`，以保证 YAML 属性字段（`类型`、`命主`、`日期`、`大运`、`流年`、`流月`、`流日`、`运气`、`寒热燥湿`、`机制标签`）与 `vault/运势与验案.base` 严格对齐。
+- 若用户要求查找、阅读或编辑其在 Obsidian 中手写的心得笔记，可通过 `obsidian` CLI（或直接读写 `vault/` 内 Markdown 文件）操作，并保持 `[[概念卡片名]]` 双链格式一致。
+
+---
+
+## 6. 文献扩充与开发维护命令
+
+在 `/Users/Vincent/Code/BaZi` 目录下执行：
+
+```bash
+# 运行全部单元测试（修改任何引擎或数据库逻辑后必须执行）
+uv run pytest -v
+
+# 初始化/刷新知识图谱与种子典籍（幂等）
+uv run bazi-tcm-ingest seed
+
+# 从中文维基文库抓取公版古籍全文入库
+uv run bazi-tcm-ingest wikisource 滴天髓 子平真诠 穷通宝鉴 伤寒论 脾胃论
+
+# 查看全部预置维基文库书目
+uv run bazi-tcm-ingest wikisource
+
+# 批量导入本地 Markdown / TXT 古籍目录（如 tcmoc）
+uv run bazi-tcm-ingest folder /路径/到/古籍目录 --domain 中医 --school 经方派
+```
+
+- 医学相关内容仅供传统文化研究与体质调养参考，涉及明确临床症状或急重症时应提醒用户寻求专业医师诊治。
