@@ -35,6 +35,7 @@ from .obsidian_bridge import (
     init_vault,
 )
 from .reranker import rerank_groups
+from .school_citations import matching_tiaohou, pick
 from .tcm_safety import check_tcm_safety, scan_passages_safety
 from .timeline_chart import (
     build_fortune_timeseries,
@@ -532,27 +533,39 @@ def compare_schools(profile_name: str, target_date: str, location: str = "") -> 
         mechanics = analyze_elemental_mechanics(natal, transit_info=transit, wuyun_info=wuyun)
         comparison = compare_schools_analysis(natal, transit, wuyun, mechanics)
 
-        # 为各流派自动检索对应典籍佐证
+        # 为各流派检索典籍佐证：检索词由盘面事实拟定（见 school_citations）
         citations_by_school: dict[str, list[dict[str, Any]]] = {}
-        candidates: list[tuple[str, list[dict[str, Any]]]] = []
+        views = {**comparison["八字四派视角"], **comparison["中医四派视角"]}
         school_queries = [
-            ("格局派", "八字", " ".join(comparison["八字四派视角"]["格局派"]["检索关键词"])),
-            ("调候派", "八字", " ".join(comparison["八字四派视角"]["调候派"]["检索关键词"])),
-            ("旺衰派", "八字", " ".join(comparison["八字四派视角"]["旺衰派"]["检索关键词"])),
-            ("内经运气", "中医", " ".join(comparison["中医四派视角"]["内经运气派"]["检索关键词"])),
-            ("经方派", "中医", " ".join(comparison["中医四派视角"]["经方六经派"]["检索关键词"])),
-            ("补土派", "中医", " ".join(comparison["中医四派视角"]["补土派"]["检索关键词"])),
-            ("扶阳派", "中医", " ".join(comparison["中医四派视角"]["扶阳派"]["检索关键词"])),
+            ("格局派", "八字", "格局派"),
+            ("调候派", "八字", "调候派"),
+            ("旺衰派", "八字", "旺衰派"),
+            ("内经运气", "中医", "内经运气派"),
+            ("经方派", "中医", "经方六经派"),
+            ("补土派", "中医", "补土派"),
+            ("扶阳派", "中医", "扶阳派"),
         ]
-        for school_tag, dom, q in school_queries:
-            hits = search_passages(conn, query=q, domain=dom, school=school_tag, limit=8, rerank=False)
-            if not hits:
-                hits = search_passages(conn, query=q, domain=dom, limit=8, rerank=False)
+        candidates: list[tuple[str, list[dict[str, Any]]]] = []
+        search_issues: list[str] = []
+        for school_tag, dom, view in school_queries:
+            q = " ".join([views[view]["检索问句"], *views[view]["检索关键词"]])
+            found: dict[str, Any] = {}
+            hits = search_passages(conn, query=q, domain=dom, school=school_tag, limit=8, rerank=False, diagnostics=found)
+            if school_tag == "调候派":
+                hits = matching_tiaohou(conn, natal, hits)
+            elif not hits:
+                hits = search_passages(conn, query=q, domain=dom, limit=8, rerank=False, diagnostics=found)
+            search_issues += [r for r in found.get("降级原因", []) if r not in search_issues]
             candidates.append((q, hits))
         # 七个流派合并为一次精排，避免逐派重复推理
         ranked, rerank_skipped = rerank_groups(candidates)
+        weak_schools: dict[str, str] = {"盲派": "馆藏未单列盲派典籍，盲派观点无条文佐证。"}
         for (school_tag, _, _), hits in zip(school_queries, ranked):
-            citations_by_school[school_tag] = hits[:3]
+            citations_by_school[school_tag] = pick(hits)
+            if not hits:
+                weak_schools[school_tag] = "未检得切合命局的条文，不可引用他条代替。"
+            elif rerank_skipped is None and all("相关性提示" in h for h in citations_by_school[school_tag]):
+                weak_schools[school_tag] = "所得条文均为弱相关，不可当作有力佐证。"
 
         all_hits = [p for plist in citations_by_school.values() for p in plist]
         safety = scan_passages_safety(all_hits)
@@ -573,6 +586,8 @@ def compare_schools(profile_name: str, target_date: str, location: str = "") -> 
                 },
                 "多流派对照框架": comparison,
                 "各流派典籍佐证": citations_by_school,
+                "佐证不足": weak_schools,
+                **({"降级原因": search_issues} if search_issues else {}),
                 **({"典籍精排降级原因": rerank_skipped} if rerank_skipped else {}),
                 "个人验案流派校准": cal_summary,
                 "中医安全护栏": safety,

@@ -23,6 +23,7 @@
 │   ├── qiongtong_shensha.py  # 穷通宝鉴 120 组调候字典与 14 项核心断疾/应期神煞
 │   ├── wuyun_liuqi.py        # 中医五运六气（中运、司天、在泉、六步主客气、同化格局）
 │   ├── elemental_engine.py   # 五行力学、寒热燥湿调候、流通阻滞、反侮亢害、八字/中医多流派对照
+│   ├── school_citations.py   # 流派典籍佐证：由盘面事实拟定检索词，核对调候条文的日主与月令
 │   ├── knowledge_graph.py    # 2–3 跳五行中医知识图谱（GraphRAG，含 kg_expanded_data.py 共 170+ 节点 / 330+ 关系）
 │   ├── vector_engine.py      # Apple Silicon MLX Qwen3-Embedding-0.6B + usearch HNSW 向量检索引擎
 │   ├── reranker.py           # 本地 Qwen3-Reranker-0.6B-4bit 交叉注意力精排引擎
@@ -74,6 +75,7 @@
    - 通关与调候治法枢纽及跨领域检索词。
 3. **多流派对比与典籍取证**：
    - 调用 `compare_schools(profile_name, target_date)` 获取八字四派（格局派、调候派、旺衰派、盲派）与中医四派（内经运气派、经方六经派、补土派、扶阳派）的结构化对照框架与对应典籍佐证；
+   - 各派佐证的检索词由盘面事实拟定（见 `检索问句`），只说明为何检得该条文，不是辨证结论；列入 `佐证不足` 的流派须如实说明，不得以他条代替；
    - 使用第 2 步扩展出的关键词补充调用 `search_classics(query, classical_terms, domain, school)`，支持繁体/简体任意检索；
    - 用户以白话提问时，`query` 保留原话，并在 `classical_terms` 填写 3–5 个古籍用语（文言症状、病证名、方药穴位、命理术语），以空格分隔。用语只用于查找，不得当作典籍依据；结果列有 `未见用语`，或检出原文不切题时，应换词再查一次。
 4. **实证验案回溯**：调用 `find_similar_transits(profile_name, target_date)`，核查该命主历史上相同机制或干支引动时实际发生过的事件或体质反应。

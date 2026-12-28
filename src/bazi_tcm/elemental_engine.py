@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .qiongtong_shensha import calculate_shensha, evaluate_qiongtong_tiaohou
+from .school_citations import build_school_searches
 from .constants import (
     BRANCH_CLASHES,
     BRANCH_DESTRUCTIONS,
@@ -507,6 +508,7 @@ def compare_schools_analysis(
     tomb_hits = [it for it in transit_hits if "墓库效用" in it]
     climate = mechanics["寒热燥湿调候"]
     mechs = mechanics["衍生病机与命理机制标签"]
+    searches = build_school_searches(natal_chart, wuyun_info, mechanics, geju)
     ratios = mechanics["合盘五行占比"]
 
     # 八字四派对照
@@ -518,14 +520,14 @@ def compare_schools_analysis(
                 f"当前大运{transit_info['当前大运']}、流年{transit_info['流年干支']}（十神透干与地支引动共 {len(transit_hits)} 处），"
                 "重点核查岁运是否护卫月令格神，或出现伤官见官、枭神夺食、财坏印等破格信号。"
             ),
-            "检索关键词": [geju["主格局"].replace("格", ""), "格局", "用神", "成败"],
+            **searches["格局派"],
         },
         "调候派": {
             "核心框架": "《穷通宝鉴》· 寒暖燥湿气候平衡优先（120组十干月令字典）",
             "当前气侯状态": f"{climate['寒热倾向']}（{climate['寒热分值']}）、{climate['燥湿倾向']}（{climate['燥湿分值']}）",
             "穷通字典判定": mechanics.get("穷通调候评估", {}),
             "岁运评估": "；".join(climate["调候提示"]),
-            "检索关键词": [f"{natal_chart['日主']}{natal_chart['日主五行']}", "调候", "寒暖", "燥湿"],
+            **searches["调候派"],
         },
         "旺衰派": {
             "核心框架": "《滴天髓》· 日主强弱、流通阻滞与通关扶抑",
@@ -534,7 +536,7 @@ def compare_schools_analysis(
                 "流通": mechanics["五行流通路径"],
                 "阻滞战克": mechanics["五行阻滞与战克"],
             },
-            "检索关键词": ["旺衰", "通关", "反侮", *mechs[:3]],
+            **searches["旺衰派"],
         },
         "盲派": {
             "核心框架": "宾主宫位 · 做功效率 · 穿害、墓库冲开与应期神煞",
@@ -556,13 +558,13 @@ def compare_schools_analysis(
                 f"当前{wuyun_info['当前气步']['气步']}（主气{wuyun_info['当前气步']['主气']} / 客气{wuyun_info['当前气步']['客气']}，{wuyun_info['当前气步']['客主加临']}）。"
             ),
             "同气相求": mechanics["运气共振分析"],
-            "检索关键词": ["五运", "六气", wuyun_info["司天"][:2], *mechs[:2]],
+            **searches["内经运气派"],
         },
         "经方六经派": {
             "核心框架": "《伤寒论》《金匮要略》· 六经辨证与脏腑传变",
             "关注六经": f"当期司天/客气对应「{wuyun_info['司天'][:2]}」「{wuyun_info['当前气步']['客气'][:2]}」经气，结合衍生机制：{('、'.join(mechs) if mechs else '平稳')}。",
             "研判要点": "重视邪气循六经传变（如厥阴木郁传太阴脾土、太阳寒水累及少阴真阳）与方证对应。",
-            "检索关键词": [wuyun_info["当前气步"]["客气"][:2], "传变", "见肝之病", "少阴", "太阴"],
+            **searches["经方六经派"],
         },
         "补土派": {
             "核心框架": "《脾胃论》· 中焦脾胃升降枢纽与培土生金",
@@ -570,7 +572,7 @@ def compare_schools_analysis(
             "研判要点": (
                 "若见木旺乘土、寒湿困脾、水泛土崩或火燥土焦，均先护中焦运化；脾土稳则上下气机自通。"
             ),
-            "检索关键词": ["脾胃", "中气", "培土生金", "木郁乘土", "寒湿"],
+            **searches["补土派"],
         },
         "扶阳派": {
             "核心框架": "扶阳心法 · 护佑命门真阳、辨识寒湿与真寒假热",
@@ -578,7 +580,7 @@ def compare_schools_analysis(
             "研判要点": (
                 "偏寒偏湿之局首重温煦肾脾阳气，防寒凝气滞；若见火旺水涸则须辨明真热抑或虚阳浮越，切忌盲目苦寒或盲目辛热。"
             ),
-            "检索关键词": ["阳气", "扶阳", "阳虚", "寒凝", "真阳"],
+            **searches["扶阳派"],
         },
     }
 
