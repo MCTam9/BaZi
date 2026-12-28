@@ -318,6 +318,13 @@ def _detect_interactions(
     return interactions
 
 
+def _strength_source(el: str, label: str, in_natal: bool, natal: dict[str, float], combined: dict[str, float]) -> str:
+    """说明某行的旺弱是原局本有，还是加入岁运后才出现，避免把岁运之气说成命局本旺。"""
+    if in_natal:
+        return f"原局{label}之{el}（原局 {natal[el]}%）"
+    return f"合盘{label}之{el}（原局 {natal[el]}%，加岁运后 {combined[el]}%）"
+
+
 def analyze_elemental_mechanics(
     natal_chart: dict[str, Any],
     transit_info: dict[str, Any] | None = None,
@@ -426,19 +433,22 @@ def analyze_elemental_mechanics(
         climate_els = wuyun_info["当期主导气候五行"]
         for el in climate_els:
             if el in strong_elements:
+                source = _strength_source(el, "偏旺", natal_ratios[el] >= 28.0, natal_ratios, ratios)
                 wuyun_resonance.append(
-                    f"同气相求：当期五运六气主导{el}，叠加命局本旺之{el}，需防{WUXING_TCM_TABLE[el]['五脏']}系过亢"
+                    f"同气相求：当期五运六气主导{el}，叠加{source}，需防{WUXING_TCM_TABLE[el]['五脏']}系过亢"
                 )
                 mechanisms.append(f"运气共振{el}旺")
             elif el in deficient_elements:
+                source = _strength_source(el, "极缺", natal_ratios[el] <= 6.0, natal_ratios, ratios)
                 wuyun_resonance.append(
-                    f"外气补偏：当期五运六气带来{el}气，对命局极缺之{el}有一定调济作用"
+                    f"外气补偏：当期五运六气带来{el}气，对{source}有一定调济作用"
                 )
             # 气候克制命局弱项
             if CONTROLS[el] in weak_elements:
                 target = CONTROLS[el]
+                source = _strength_source(target, "偏弱", natal_ratios[target] <= 12.0, natal_ratios, ratios)
                 wuyun_resonance.append(
-                    f"外邪乘虚：当期运气{el}偏盛，克制命局偏弱之{target}（{WUXING_TCM_TABLE[target]['五脏']}{WUXING_TCM_TABLE[target]['六腑']}）"
+                    f"外邪乘虚：当期运气{el}偏盛，克制{source}，应于{WUXING_TCM_TABLE[target]['五脏']}{WUXING_TCM_TABLE[target]['六腑']}"
                 )
                 mechanisms.append(f"{el}克{target}")
 

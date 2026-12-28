@@ -108,3 +108,34 @@ def test_commentary_labels(tmp_path):
     assert "至段末" in notes[7]
     assert notes[8] is None
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "natal_pct, combined_pct, climate_el, expected",
+    [
+        # 仅加入岁运后才旺/弱/缺：不得说成原局本有
+        ({"水": 16.5}, {"水": 28.3}, "水", "叠加合盘偏旺之水（原局 16.5%，加岁运后 28.3%）"),
+        ({"火": 9.0}, {"火": 5.0}, "火", "对合盘极缺之火（原局 9.0%，加岁运后 5.0%）"),
+        ({"火": 20.0}, {"火": 11.0}, "水", "克制合盘偏弱之火（原局 20.0%，加岁运后 11.0%）"),
+        # 原局本有
+        ({"水": 28.0}, {"水": 30.0}, "水", "叠加原局偏旺之水（原局 28.0%）"),
+        ({"火": 6.0}, {"火": 5.0}, "火", "对原局极缺之火（原局 6.0%）"),
+        ({"火": 12.0}, {"火": 11.0}, "水", "克制原局偏弱之火（原局 12.0%）"),
+        # 原局虽旺，合盘已不旺：不提示
+        ({"水": 35.0}, {"水": 20.0}, "水", None),
+    ],
+)
+def test_resonance_says_where_the_strength_comes_from(monkeypatch, natal_pct, combined_pct, climate_el, expected):
+    natal = calculate_natal_chart("1992-09-25T03:30:00", gender="男")  # 虚构命例
+    transit = calculate_transit_pillars(natal, "2026-12-28")
+    base = dict.fromkeys("木火土金水", 20.0)
+    ratios = iter([{**base, **natal_pct}, {**base, **combined_pct}])
+    monkeypatch.setattr(ee, "_to_ratios", lambda scores: next(ratios))
+    wuyun = {**calculate_wuyun_liuqi("2026-12-28"), "当期主导气候五行": [climate_el]}
+    notes = ee.analyze_elemental_mechanics(natal, transit, wuyun)["运气共振分析"]
+    if expected is None:
+        assert notes == ["当期五运六气与命局无极端共振"]
+    else:
+        assert any(expected in n for n in notes), notes
+        # 验案校准与运势曲线按这些开头识别共振，不可更改
+        assert notes[0].startswith(("同气相求：", "外气补偏：", "外邪乘虚："))
