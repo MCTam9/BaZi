@@ -573,7 +573,7 @@ def main() -> None:
         p.add_argument("--allow-duplicate", action="store_true", help="即使与现有典籍近乎相同也导入")
 
     vec = sub.add_parser("build-vectors", help="基于 MLX Qwen3-Embedding-0.6B 为古籍条文构建/增量扩展 usearch HNSW 向量索引")
-    vec.add_argument("--scope", choices=["core", "all"], default="core", help="core=147部核心全流派典籍，all=全量738部增量扩展")
+    vec.add_argument("--scope", choices=["core", "all"], default="core", help="core=核心全流派典籍，all=全部典籍（增量扩展）")
     vec.add_argument("--shard-size", type=int, default=10000, help="断点续传分片大小")
     vec.add_argument("--batch-size", type=int, default=32, help="右填充批大小")
     vec.add_argument("--max-tokens", type=int, default=512, help="单条最大 token 长度")

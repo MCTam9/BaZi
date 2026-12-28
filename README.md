@@ -1,6 +1,6 @@
 # 八字 · 五行 · 中医本地知识库与 MCP 引擎
 
-本地优先的确定性 **八字排盘 + 历史夏令时与早晚子时 + 穷通 120 调候 + 14 项核心神煞 + 中医五运六气 + 738 部古籍库 + 三路混合检索（BM25 + Qwen3-Embedding + Qwen3-Reranker + 170+ 节点多跳图谱）** MCP 服务器，配合 **Claude / Gemini** 与 **Obsidian** 协同工作。
+本地优先的确定性 **八字排盘 + 历史夏令时与早晚子时 + 穷通 120 调候 + 14 项核心神煞 + 中医五运六气 + 735 部古籍库 + 三路混合检索（BM25 + Qwen3-Embedding + Qwen3-Reranker + 170+ 节点多跳图谱）** MCP 服务器，配合 **Claude / Gemini** 与 **Obsidian** 协同工作。
 
 ## 模块分工
 
@@ -13,7 +13,7 @@
   - `tcm_safety.py`（阶段 5）：确定性十八反、十九畏、温燥峻烈有毒药味及妊娠慎用扫描护栏。
   - `calibration.py` + `tests/golden_cases.json`（阶段 6）：14 组黄金回归评测用例（含海外与新疆立春边界）与基于个人历史验案的八大流派校准器（以随机日期命中率为基线，按超出幅度排行）。
 - **古籍库与三路混合检索（SQLite + MLX + `usearch`）**
-  - `db.py`：**738 部典籍、286,011 条文**（`FTS5 trigram` 长词倒排 + `passages_tags_fts` 短词倒排 + `opencc` 繁简互通 + `RRF` 倒数秩融合）。
+  - `db.py`：**735 部典籍、281,517 条文，已全部建立向量索引**（`FTS5 trigram` 长词倒排 + `passages_tags_fts` 短词倒排 + `opencc` 繁简互通 + `RRF` 倒数秩融合）。
   - `vector_engine.py`：Apple Silicon MLX 原生 `Qwen3-Embedding-0.6B-bf16` + `usearch` HNSW（`f16` 内存映射，小领域/小流派走 `index.get` 精确内积杜绝过滤饥饿）。
   - `reranker.py`：本地 `mlx-community/Qwen3-Reranker-0.6B-4bit` 交叉注意力精排（无 GPU 环境自动平滑跳过）。
   - `knowledge_graph.py` + `kg_expanded_data.py`：**170+ 节点、330+ 关系** 的跨界多跳知识图谱（覆盖十神与组合应激、十干十二支子午流注、五志六经、30 种现代症状、25 种细分病机、26 项经方治法与顺时食疗）。
@@ -29,10 +29,10 @@ uv run pytest -v
 # 刷新知识图谱（幂等，不影响已入库古籍）
 uv run bazi-tcm-ingest seed
 
-# 向量索引：核心全流派典籍（147部 / 36,333条）
+# 向量索引：仅核心全流派典籍（35,543 条，约 20 分钟）
 uv run bazi-tcm-ingest build-vectors --scope core
 
-# 增量扩展向量索引至全量 738 部典籍（自动跳过已存在 ID）
+# 向量索引：全量 735 部典籍（281,517 条，再需约 1.5 小时；自动跳过已存在 ID，中断后重跑即续建）
 uv run bazi-tcm-ingest build-vectors --scope all
 
 # 从中文维基文库抓取或导入本地目录
