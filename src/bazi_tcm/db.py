@@ -421,6 +421,29 @@ def _hide_repeats(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def split_terms(text: str) -> list[str]:
+    return [t for t in re.split(r"[\s,，、;；/+]+", text) if t]
+
+
+# 用语核对只需区分“无、少、多”，计满即止
+TERM_COUNT_CAP = 100
+
+
+def count_term_matches(conn: sqlite3.Connection, text: str) -> dict[str, int]:
+    """逐个统计用语在馆藏章节名或原文中逐字出现的条文数，计满 TERM_COUNT_CAP 即止（两字词无倒排索引，须扫描全文，约 0.2 秒）。"""
+    counts: dict[str, int] = {}
+    for term in dict.fromkeys(split_terms(to_simplified(text))):
+        if len(term) >= 3:
+            quoted = term.replace('"', '""')
+            source, param = "passages_fts WHERE passages_fts MATCH ?1", f'{{chapter simplified_text}} : "{quoted}"'
+        else:
+            source, param = "passages WHERE instr(simplified_text, ?1) > 0 OR instr(chapter, ?1) > 0", term
+        counts[term] = conn.execute(
+            f"SELECT COUNT(*) FROM (SELECT 1 FROM {source} LIMIT ?2)", (param, TERM_COUNT_CAP)
+        ).fetchone()[0]
+    return counts
+
+
 def search_passages(
     conn: sqlite3.Connection,
     query: str,
@@ -443,7 +466,7 @@ def search_passages(
     diag = diagnostics if diagnostics is not None else {}
     diag.update({"实际检索模式": "lexical", "是否精排": False, "降级原因": []})
     norm_query = to_simplified(query).strip()
-    terms = [t for t in re.split(r"[\s,，、;；/+]+", norm_query) if t]
+    terms = split_terms(norm_query)
 
     # 1. 若有领域/流派/书名筛选，先查 books 表收敛 book_id，利用 passages(book_id, ...) 索引大幅裁剪扫描范围
     filtered_book_ids: list[int] | None = None

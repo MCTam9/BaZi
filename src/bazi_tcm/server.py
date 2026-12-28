@@ -11,6 +11,8 @@ from mcp.server.mcpserver import MCPServer
 from .calibration import calibrate_schools_for_profile
 from .calendar_engine import calculate_natal_chart, calculate_transit_pillars
 from .db import (
+    TERM_COUNT_CAP,
+    count_term_matches,
     get_connection,
     get_corpus_stats,
     get_profile,
@@ -250,6 +252,19 @@ def expand_elemental_graph(seed_terms: list[str], max_hops: int = 2) -> str:
         conn.close()
 
 
+def _check_terms(conn: Any, classical_terms: str) -> dict[str, Any]:
+    """核对古籍用语是否见于馆藏，供助手判断是否需要换词。"""
+    counts = count_term_matches(conn, classical_terms)
+    if not counts:
+        return {}
+    missing = [t for t, n in counts.items() if n == 0]
+    return {
+        "古籍用语": classical_terms,
+        "用语核对": {t: f"{n}条以上" if n >= TERM_COUNT_CAP else f"{n}条" for t, n in counts.items()},
+        **({"未见用语": missing, "换词提示": "上列用语不见于馆藏，请换用其他古籍用语再查一次。"} if missing else {}),
+    }
+
+
 @mcp.tool()
 def search_classics(
     query: str,
@@ -266,6 +281,7 @@ def search_classics(
     query：用户的问题或检索词，可用白话。
     classical_terms：白话提问时务必填写 3–5 个古籍用语，以空格分隔（症状的文言说法、病证名、方药或穴位名、命理术语），
     如“天快亮的时候总要拉肚子”填“五更泄泻 四神丸 肾泄 鸡鸣泄”。用语只用于查找，是否切题须以检出原文为准。
+    返回的“用语核对”为各用语在全部馆藏中逐字出现的条文数；列入“未见用语”者须换用其他古籍用语再查一次。
     domain 可选：八字 / 中医 / 五行；school 可选：格局派 / 调候派 / 旺衰派 / 经方派 / 补土派 / 扶阳派 / 内经运气。
     mode 可选：hybrid（默认，BM25倒排 + Qwen3语义向量 RRF 融合）/ vector（纯语义向量）/ lexical（纯字面倒排）。
     rerank：是否启用本地 Qwen3-Reranker 交叉注意力精排（默认开启，无 GPU 环境自动跳过）。
@@ -288,7 +304,7 @@ def search_classics(
         return _to_json(
             {
                 "检索词": query,
-                **({"古籍用语": classical_terms} if classical_terms else {}),
+                **_check_terms(conn, classical_terms),
                 "请求模式": mode,
                 **diagnostics,
                 "命中数量": len(rows),
