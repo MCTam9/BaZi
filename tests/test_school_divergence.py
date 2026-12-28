@@ -194,3 +194,11 @@ def test_decade_window_moves_at_the_handover_moment():
         assert shown(f"2026-11-12{sep}23:29:59") == ["壬戌", "癸亥", "甲子"]
         assert shown(f"2026-11-12{sep}23:30:00") == ["癸亥", "甲子", "乙丑"]
     assert shown("2026-11-12") == ["癸亥", "甲子", "乙丑"]
+
+
+def test_reading_prompt_opens_with_plain_summary():
+    from bazi_tcm.server import deep_elemental_reading
+
+    text = deep_elemental_reading("测试", "2026-01-01")
+    assert text.index("白话小结") < text.index("一级（时间与岁运引动）")
+    assert "佐证不足" in text
