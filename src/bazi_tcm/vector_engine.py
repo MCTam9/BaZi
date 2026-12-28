@@ -367,8 +367,12 @@ def build_vector_index(
 
     tmp_out = out_path.with_suffix(".usearch.tmp")
     index.save(str(tmp_out))
-    settings_path(out_path).write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 索引就位后才写设置；设置缺失时会拒绝续建，不会误配
+    side = settings_path(out_path)
+    tmp_side = side.with_name(side.name + ".tmp")
+    tmp_side.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_out.replace(out_path)
+    tmp_side.replace(side)
     actual_count = int(len(index))
     print(
         f"[向量建库] HNSW 索引更新完成：新增 {added_count:,} 条，总计 {actual_count:,} 条，"

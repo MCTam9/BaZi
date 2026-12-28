@@ -4,9 +4,10 @@ import pytest
 
 import bazi_tcm.elemental_engine as ee
 from bazi_tcm.calendar_engine import calculate_natal_chart, calculate_transit_pillars
-from bazi_tcm.commentary import label_commentary
+from bazi_tcm.commentary import _describe, label_commentary
 from bazi_tcm.db import get_connection, init_db, insert_passage, upsert_book
 from bazi_tcm.school_citations import describe_shared_inputs
+from bazi_tcm.server import _trim_decades
 from bazi_tcm.wuyun_liuqi import calculate_wuyun_liuqi
 
 
@@ -164,3 +165,32 @@ def test_shared_season_reaches_school_comparison(monkeypatch, natal_water, flagg
     note = next(n for n in mech["运气共振分析"] if n.startswith("同气相求"))
     assert ("部分同源" in note) is flagged
     assert ("部分同源" in out["判定依据来源"]["其他依据"]["内经运气派"]) is flagged
+
+
+@pytest.mark.parametrize(
+    "text, continued, expected",
+    [
+        ("郑论：甲。【阐释】乙。四、某病。原文9 郑论：丙。【阐释】丁。", False, "段中有 2 处【阐释】：第1处至其后“原文9”之前，第2处至段末，均为后人按语，非原著原文"),
+        ("甲。【阐释】乙。【阐释】丙。问曰：丁？【阐释】戊。郑论：己。", False, "段中有 3 处【阐释】：第1处至下一处【阐释】，第2处至其后“问曰”之前，第3处至其后“郑论”之前，均为后人按语，非原著原文"),
+        ("【阐释】乙。【阐释】丙。", False, "全段为后人【阐释】按语，非原著原文"),
+        ("甲。【阐释】乙。", False, "自【阐释】起至段末为后人按语，非原著原文"),
+    ],
+)
+def test_every_commentary_block_is_described(text, continued, expected):
+    assert _describe(text, continued) == expected
+
+
+def test_multi_block_keeps_continuation_warning():
+    assert "段首可能亦为上段按语之续文" in _describe("甲。【阐释】乙。【阐释】丙。", True)
+
+
+def test_decade_window_moves_at_the_handover_moment():
+    decades = [
+        {"干支": gz, "交运时刻": f"{year}-11-12 23:30:00"}
+        for gz, year in (("壬戌", 2006), ("癸亥", 2016), ("甲子", 2026), ("乙丑", 2036))
+    ]
+    shown = lambda when: [d["干支"] for d in _trim_decades({"大运列表": decades}, when)["大运列表"]]
+    for sep in "T ":
+        assert shown(f"2026-11-12{sep}23:29:59") == ["壬戌", "癸亥", "甲子"]
+        assert shown(f"2026-11-12{sep}23:30:00") == ["癸亥", "甲子", "乙丑"]
+    assert shown("2026-11-12") == ["癸亥", "甲子", "乙丑"]

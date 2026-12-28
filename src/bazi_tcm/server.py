@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -74,8 +74,11 @@ def _to_json(data: Any) -> str:
 def _trim_decades(natal: dict[str, Any], target_date: str) -> dict[str, Any]:
     """只保留目标日期所在大运及前后各一步，减少与问题无关的输出。"""
     decades = natal["大运列表"]
-    day = target_date[:10]
-    current = sum(1 for d in decades if d["交运时刻"][:10] <= day) - 1
+    if len(target_date) > 10:
+        instant = datetime.fromisoformat(target_date)
+        current = sum(1 for d in decades if datetime.fromisoformat(d["交运时刻"]) <= instant) - 1
+    else:
+        current = sum(1 for d in decades if d["交运时刻"][:10] <= target_date) - 1
     keep = decades[max(0, current - 1) : max(current, 0) + 2]
     return {**natal, "大运列表": keep, "大运说明": "仅列当前及相邻大运；完整十步见 get_profile_info"}
 

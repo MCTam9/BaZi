@@ -21,12 +21,19 @@ def _ends_in_commentary(text: str) -> bool | None:
 
 def _describe(text: str, continued: bool) -> str | None:
     if MARK in text:
-        before, after = text.split(MARK, 1)
-        resumes = _ORIGINAL.search(after)
-        if not before.strip() and not resumes:
+        before, *blocks = text.split(MARK)
+        # 每处按语只在本处之内寻找回到原著的字样，不越过下一处【阐释】
+        resumes = [_ORIGINAL.search(block) for block in blocks]
+        if not before.strip() and not any(resumes):
             return "全段为后人【阐释】按语，非原著原文"
-        end = f"至其后“{resumes.group().strip()}”之前" if resumes else "至段末"
-        note = f"自【阐释】起{end}为后人按语，非原著原文"
+        ends = [f"至其后“{m.group().strip()}”之前" if m else "至下一处【阐释】" for m in resumes]
+        if resumes[-1] is None:
+            ends[-1] = "至段末"
+        if len(blocks) == 1:
+            note = f"自【阐释】起{ends[0]}为后人按语，非原著原文"
+        else:
+            listed = "，".join(f"第{i}处{end}" for i, end in enumerate(ends, start=1))
+            note = f"段中有 {len(blocks)} 处【阐释】：{listed}，均为后人按语，非原著原文"
         return note + ("；段首可能亦为上段按语之续文，引用前须核对" if continued and before.strip() else "")
     if continued:
         return "上段为后人【阐释】，本段开头可能为其续文，引用前须核对是否原著原文"

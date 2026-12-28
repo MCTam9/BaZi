@@ -1,6 +1,7 @@
 """向量建库：结尾标记、设置核对、断点续传与分片清理（离线，无 GPU 依赖）。"""
 
 import json
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -48,7 +49,10 @@ class _FakeEmbedder:
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    pytest.importorskip("mlx.core")
+    # 建库只用 mlx 清缓存；以替身代之，无 Metal 的环境也能运行
+    core = SimpleNamespace(clear_cache=lambda: None)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
     db = tmp_path / "v.db"
     conn = get_connection(db)
     init_db(conn)
