@@ -41,6 +41,22 @@ def _views(birth, date="2026-12-28"):
         ("甲", "丑", "评注", "十二月甲木", True),
         ("辛", "午", "三夏庚辛金", "夏月金弱", True),
         ("丁", "申", "评注", "七八月丁火", True),
+        ("戊", "丑", "评注", "十一二月戊土", True),
+        ("戊", "亥", "评注", "十一二月戊土", False),
+        ("壬", "丑", "评注", "腊月壬水，先取丙火", True),
+        ("壬", "子", "评注", "腊月壬水，先取丙火", False),
+        # “论某干”章内省去日主的小标题须带冒号
+        ("戊", "丑", "穷通宝鉴：论戊土", "十月戊土，先用甲木。十一二月：严寒冰冻", True),
+        ("戊", "午", "穷通宝鉴：论戊土", "十月戊土。生于五月，火旺", False),
+        ("戊", "午", "穷通宝鉴：论戊土", "生于五月，火旺秉令", None),
+        # 喜用提要跨条：各条只合所载月份
+        ("辛", "戌", "穷通宝鉴：论辛金", "辛金喜用提要 寅月 用己土。\n戌月 火土为病。", True),
+        ("辛", "子", "穷通宝鉴：论辛金", "辛金喜用提要 寅月 用己土。\n戌月 火土为病。", False),
+        ("辛", "子", "穷通宝鉴：论辛金", "亥月 先壬后丙。\n子月 不能缺丙火。丑月 同上。", True),
+        ("辛", "丑", "穷通宝鉴：论辛金", "亥月 先壬后丙。\n子月 不能缺丙火。丑月 同上。", True),
+        ("甲", "寅", "穷通宝鉴：论甲木", "甲木喜用提要寅月：调合气候为要", True),
+        ("甲", "酉", "穷通宝鉴：论甲木", "甲木逢酉月 则弱", None),
+        ("甲", "酉", "评注", "酉月 用丁", None),
     ],
 )
 def test_tiaohou_fit(stem, branch, chapter, text, expected):
@@ -144,4 +160,20 @@ def test_search_hits_for_other_hours_are_dropped(tmp_path):
     hits = [{"id": r[0], "书名": "测试月令", "章节": r[1], "文本": r[2]} for r in rows]
     natal = calculate_natal_chart("1990-05-15T14:30:00", gender="男")
     assert [h["文本"] for h in sc.matching_tiaohou(conn, natal, hits)] == ["巳月庚日癸未时 乙说。"]
+    conn.close()
+
+
+def test_hour_example_does_not_hide_later_passages(tmp_path):
+    conn = get_connection(tmp_path / "e.db")
+    init_db(conn)
+    book = upsert_book(conn, "测试宝鉴", "八字", "调候派")
+    texts = ["三月庚金。或庚午日壬午时，此人必贵。"] + [f"四月庚金，其{i}。" for i in range(10)]
+    for i, text in enumerate(texts, start=1):
+        insert_passage(conn, book, "论庚金", i, text)
+    natal = calculate_natal_chart("1990-05-15T14:30:00", gender="男")  # 庚日巳月癸未时
+    ids, other_hours = sc.tiaohou_passages(conn, natal)
+    assert len(ids) == 10 and other_hours == set()
+    # 相合者多于八条时，仍须全部进入精排，并留有检索所得
+    hit = {"id": 999, "书名": "测试宝鉴", "章节": "论庚金", "文本": "夏月庚金，另说。"}
+    assert [h["id"] for h in sc.matching_tiaohou(conn, natal, [hit])] == [*ids, 999]
     conn.close()

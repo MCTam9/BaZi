@@ -16,6 +16,8 @@ from .db import _fetch_passages_by_ids, _hide_repeats
 BRANCHES = "寅卯辰巳午未申酉戌亥子丑"
 MONTH_NAMES = ("正月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月")
 SEASONS = "春夏秋冬"
+# 按时辰分述的章节，如“酉月/甲日”（《八字月令》）
+_HOUR_CHAPTER = re.compile(r"([子丑寅卯辰巳午未申酉戌亥])月/([甲乙丙丁戊己庚辛壬癸])日")
 _CN_MONTH = {"正": 1, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 
 # 格局 → 该格成败用语
@@ -186,9 +188,11 @@ def _pillar(natal: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def _months_in(numerals: str) -> set[int]:
-    """“八”→{8}，“正二”→{1,2}，“十一”→{11}，“七八”→{7,8}。"""
+    """“八”→{8}，“正二”→{1,2}，“十一”→{11}，“十一二”→{11,12}，“七八”→{7,8}，“腊”→{12}。"""
+    if numerals == "腊":
+        return {12}
     if numerals.startswith("十"):
-        return {10 + (_CN_MONTH[numerals[1]] if len(numerals) > 1 else 0)}
+        return {10 + _CN_MONTH[ch] for ch in numerals[1:]} or {10}
     return {_CN_MONTH[ch] for ch in numerals}
 
 
@@ -199,7 +203,7 @@ def tiaohou_fit(stem: str, branch: str, chapter: str, text: str) -> bool | None:
     """
     idx = BRANCHES.index(branch)
     month, season = idx + 1, idx // 3
-    heading = re.search(r"([子丑寅卯辰巳午未申酉戌亥])月/([甲乙丙丁戊己庚辛壬癸])日", chapter)
+    heading = _HOUR_CHAPTER.search(chapter)
     if heading:
         return heading.group(1) == branch and heading.group(2) == stem
     about = re.search(r"论([甲乙丙丁戊己庚辛壬癸])[木火土金水]", chapter)
@@ -209,7 +213,7 @@ def tiaohou_fit(stem: str, branch: str, chapter: str, text: str) -> bool | None:
     body = f"{chapter}\n{text}"
     named_stems: set[str] = set()
     fits: list[bool] = []
-    for numerals, named in re.findall(r"([正一二三四五六七八九十]{1,3})月([甲乙丙丁戊己庚辛壬癸])[木火土金水]", body):
+    for numerals, named in re.findall(r"([正一二三四五六七八九十]{1,3}|腊)月([甲乙丙丁戊己庚辛壬癸])[木火土金水]", body):
         named_stems.add(named)
         if named == stem:
             fits.append(month in _months_in(numerals))
@@ -217,6 +221,14 @@ def tiaohou_fit(stem: str, branch: str, chapter: str, text: str) -> bool | None:
         named_stems.update(stems)
         if stem in stems:
             fits.append(SEASONS.index(name) == season)
+    if about:
+        # “论某干”章内省去日主的小标题，如“十一二月：”；行文中提及他月者无冒号，不算
+        fits += [
+            month in _months_in(n) for n in re.findall(r"([正一二三四五六七八九十]{1,3}|腊)月(?=[：:])", text)
+        ]
+        # “喜用提要”逐月条目，如“酉月 用丁火煅金”；提要常跨至下一条而不重复标题，故只认条目开头
+        entries = re.findall(r"(?:^|[。\n]|喜用提要)\s*([子丑寅卯辰巳午未申酉戌亥])月(?=[\s：:])", text)
+        fits += [entry == branch for entry in entries]
     if fits:
         return any(fits)
     return False if named_stems else None
@@ -244,6 +256,11 @@ def tiaohou_passages(
     for pid, book, chapter, text in rows:
         if (book, chapter) != place:
             place, carried = (book, chapter), None
+        if not _HOUR_CHAPTER.search(chapter):
+            # 其他章节提到的时辰只是举例，不限定本条及后文
+            if tiaohou_fit(stem, branch, chapter, text):
+                out.append(int(pid))
+            continue
         named = re.findall(r"日([甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥])时", text)
         # 段首即为新时辰标题者，不含上一时辰的续文
         opens_with_heading = re.match(r"\s*[子丑寅卯辰巳午未申酉戌亥]月[甲乙丙丁戊己庚辛壬癸]日..时", text)
@@ -257,12 +274,11 @@ def tiaohou_passages(
 
 
 def matching_tiaohou(
-    conn: sqlite3.Connection, natal: dict[str, Any], hits: list[dict[str, Any]], limit: int = 8
+    conn: sqlite3.Connection, natal: dict[str, Any], hits: list[dict[str, Any]], limit: int = 12
 ) -> list[dict[str, Any]]:
     """调候佐证候选：先列明确合于日主月令的条文，再补检索所得，剔除论他干、他月、他时者。"""
     stem, branch = natal["日主"], _pillar(natal, "月柱")["地支"]
     ids, other_hours = tiaohou_passages(conn, natal)
-    ids = ids[:limit]
     docs = _fetch_passages_by_ids(conn, ids)
     out = [{**docs[i], "检索来源": "日主月令对应"} for i in ids]
     out += [
