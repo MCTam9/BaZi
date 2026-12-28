@@ -253,6 +253,7 @@ def expand_elemental_graph(seed_terms: list[str], max_hops: int = 2) -> str:
 @mcp.tool()
 def search_classics(
     query: str,
+    classical_terms: str = "",
     domain: str = "",
     school: str = "",
     book_title: str = "",
@@ -262,6 +263,9 @@ def search_classics(
 ) -> str:
     """
     检索本地八字、五行与中医古籍文献库（繁简互通）。
+    query：用户的问题或检索词，可用白话。
+    classical_terms：白话提问时务必填写 3–5 个古籍用语，以空格分隔（症状的文言说法、病证名、方药或穴位名、命理术语），
+    如“天快亮的时候总要拉肚子”填“五更泄泻 四神丸 肾泄 鸡鸣泄”。用语只用于查找，是否切题须以检出原文为准。
     domain 可选：八字 / 中医 / 五行；school 可选：格局派 / 调候派 / 旺衰派 / 经方派 / 补土派 / 扶阳派 / 内经运气。
     mode 可选：hybrid（默认，BM25倒排 + Qwen3语义向量 RRF 融合）/ vector（纯语义向量）/ lexical（纯字面倒排）。
     rerank：是否启用本地 Qwen3-Reranker 交叉注意力精排（默认开启，无 GPU 环境自动跳过）。
@@ -272,7 +276,7 @@ def search_classics(
         rows = search_passages(
             conn,
             diagnostics=diagnostics,
-            query=query,
+            query=f"{query} {classical_terms}".strip(),
             domain=domain or None,
             school=school or None,
             book_title=book_title or None,
@@ -284,6 +288,7 @@ def search_classics(
         return _to_json(
             {
                 "检索词": query,
+                **({"古籍用语": classical_terms} if classical_terms else {}),
                 "请求模式": mode,
                 **diagnostics,
                 "命中数量": len(rows),
@@ -617,7 +622,7 @@ def deep_elemental_reading(
         "请严格按以下五步依次调用本地工具，切勿跳过任何一步，也不要停留在单一干支或表面生克：\n"
         f"1. 调用 `analyze_date(profile_name='{profile_name}', target_date='{target_date}')` 获取精确四柱、大运流年流月流日、刑冲合害、寒热燥湿调候、五运六气与衍生机制标签。\n"
         "2. 将步骤 1 得出的「衍生病机与命理机制标签」及偏旺/偏弱五行传入 `expand_elemental_graph(seed_terms=..., max_hops=2)`，获取二至三阶五行传导链（生克、乘侮、母子相及、通关与调候治法）及扩展检索词。\n"
-        f"3. 调用 `compare_schools(profile_name='{profile_name}', target_date='{target_date}')` 获取八字四派（格局、调候、旺衰、盲派）与中医四派（内经运气、经方、补土、扶阳）的并行研判与典籍佐证，并用步骤 2 的扩展词补充调用 `search_classics`。\n"
+        f"3. 调用 `compare_schools(profile_name='{profile_name}', target_date='{target_date}')` 获取八字四派（格局、调候、旺衰、盲派）与中医四派（内经运气、经方、补土、扶阳）的并行研判与典籍佐证，并用步骤 2 的扩展词补充调用 `search_classics`（白话提问须在 `classical_terms` 填写 3–5 个古籍用语）。\n"
         f"4. 调用 `find_similar_transits(profile_name='{profile_name}', target_date='{target_date}')` 核查命主历史上相似格局的真实应验记录。\n"
         "5. 严格按**四级可溯源证据链**用严谨流畅的**简体中文**输出最终报告（不使用冗余拼音或英文翻译）：\n"
         "   - 一级（时间与岁运引动）：原局四柱、夏令时/子时口径、大运流年流月流日、穷通调候、核心神煞与五运六气\n"
