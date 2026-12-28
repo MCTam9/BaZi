@@ -193,8 +193,10 @@ def tiaohou_fit(stem: str, branch: str, chapter: str, text: str) -> bool | None:
     return False if named_stems else None
 
 
-def tiaohou_passages(conn: sqlite3.Connection, natal: dict[str, Any], school: str = "调候派") -> list[int]:
-    """直接取调候派典籍中明确论及本日主、本月令的条文编号；按时辰分述者只取含本时柱的段落。"""
+def tiaohou_passages(
+    conn: sqlite3.Connection, natal: dict[str, Any], school: str = "调候派"
+) -> tuple[list[int], set[int]]:
+    """返回（明确论及本日主、本月令的条文编号, 按时辰分述而不含本时柱的条文编号）。"""
     stem, branch = natal["日主"], _pillar(natal, "月柱")["地支"]
     hour = _pillar(natal, "时柱")
     hour_name = f"{hour['天干']}{hour['地支']}"
@@ -208,27 +210,39 @@ def tiaohou_passages(conn: sqlite3.Connection, natal: dict[str, Any], school: st
         (school,),
     ).fetchall()
     out: list[int] = []
+    other_hours: set[int] = set()
     place, carried = None, None
     for pid, book, chapter, text in rows:
         if (book, chapter) != place:
             place, carried = (book, chapter), None
         named = re.findall(r"日([甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥])时", text)
-        hours = ({carried} if carried else set()) | set(named)
+        # 段首即为新时辰标题者，不含上一时辰的续文
+        opens_with_heading = re.match(r"\s*[子丑寅卯辰巳午未申酉戌亥]月[甲乙丙丁戊己庚辛壬癸]日..时", text)
+        hours = set(named) | ({carried} if carried and not opens_with_heading else set())
         carried = named[-1] if named else carried
-        if tiaohou_fit(stem, branch, chapter, text) and (not hours or hour_name in hours):
+        if hours and hour_name not in hours:
+            other_hours.add(int(pid))
+        elif tiaohou_fit(stem, branch, chapter, text):
             out.append(int(pid))
-    return out
+    return out, other_hours
 
 
 def matching_tiaohou(
     conn: sqlite3.Connection, natal: dict[str, Any], hits: list[dict[str, Any]], limit: int = 8
 ) -> list[dict[str, Any]]:
-    """调候佐证候选：先列明确合于日主月令的条文，再补检索所得，剔除论他干他月者。"""
+    """调候佐证候选：先列明确合于日主月令的条文，再补检索所得，剔除论他干、他月、他时者。"""
     stem, branch = natal["日主"], _pillar(natal, "月柱")["地支"]
-    ids = tiaohou_passages(conn, natal)[:limit]
+    ids, other_hours = tiaohou_passages(conn, natal)
+    ids = ids[:limit]
     docs = _fetch_passages_by_ids(conn, ids)
     out = [{**docs[i], "检索来源": "日主月令对应"} for i in ids]
-    out += [h for h in hits if h["id"] not in docs and tiaohou_fit(stem, branch, h["章节"], h["文本"]) is not False]
+    out += [
+        h
+        for h in hits
+        if h["id"] not in docs
+        and h["id"] not in other_hours
+        and tiaohou_fit(stem, branch, h["章节"], h["文本"]) is not False
+    ]
     return _hide_repeats(out)[:limit]
 
 

@@ -97,7 +97,7 @@ def test_library_covers_every_stem_and_month():
         stem + branch
         for stem in "甲乙丙丁戊己庚辛壬癸"
         for branch in sc.BRANCHES
-        if not sc.tiaohou_passages(conn, {"日主": stem, "四柱": pillars(branch)})
+        if not sc.tiaohou_passages(conn, {"日主": stem, "四柱": pillars(branch)})[0]
     ]
     conn.close()
     assert missing == []
@@ -132,3 +132,16 @@ def test_wrong_season_is_never_quoted(tmp_path, monkeypatch):
     assert any("癸未时" in t for t in texts) and any("续论未时" in t for t in texts)
     assert not any("子月" in t or "申时" in t for t in texts)
     assert "盲派" in out["佐证不足"] and "旺衰派" in out["佐证不足"]
+
+
+def test_search_hits_for_other_hours_are_dropped(tmp_path):
+    conn = get_connection(tmp_path / "h.db")
+    init_db(conn)
+    book = upsert_book(conn, "测试月令", "八字", "调候派")
+    for i, text in enumerate(["巳月庚日癸未时 乙说。", "巳月庚日甲申时 丙说。", "承前续论申时。"], start=1):
+        insert_passage(conn, book, "巳月/庚日", i, text)
+    rows = conn.execute("SELECT id, chapter, simplified_text FROM passages ORDER BY id").fetchall()
+    hits = [{"id": r[0], "书名": "测试月令", "章节": r[1], "文本": r[2]} for r in rows]
+    natal = calculate_natal_chart("1990-05-15T14:30:00", gender="男")
+    assert [h["文本"] for h in sc.matching_tiaohou(conn, natal, hits)] == ["巳月庚日癸未时 乙说。"]
+    conn.close()
