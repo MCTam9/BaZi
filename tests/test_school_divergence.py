@@ -139,3 +139,28 @@ def test_resonance_says_where_the_strength_comes_from(monkeypatch, natal_pct, co
         assert any(expected in n for n in notes), notes
         # 验案校准与运势曲线按这些开头识别共振，不可更改
         assert notes[0].startswith(("同气相求：", "外气补偏：", "外邪乘虚："))
+
+
+def _pillar(name, stem_el, branch_el):
+    return {"柱名": name, "天干五行": stem_el, "地支五行": branch_el}
+
+
+def test_same_season_note_only_when_year_or_month_brings_the_element():
+    note = ee._same_season_note("水", [_pillar("大运", "木", "水"), _pillar("流年", "火", "火"), _pillar("流月", "金", "水")])
+    assert "由大运、流月带来，其中流月与五运六气取自同一岁月" in note
+    # 只由大运或流日带来：与岁次节气无关，不提示
+    assert ee._same_season_note("水", [_pillar("大运", "水", "水"), _pillar("流月", "火", "火"), _pillar("流日", "木", "水")]) == ""
+
+
+@pytest.mark.parametrize("natal_water, flagged", [(16.5, True), (30.0, False)])
+def test_shared_season_reaches_school_comparison(monkeypatch, natal_water, flagged):
+    natal = calculate_natal_chart("1992-09-25T03:30:00", gender="男")  # 虚构命例
+    transit, wuyun = calculate_transit_pillars(natal, "2026-12-28"), calculate_wuyun_liuqi("2026-12-28")
+    base = dict.fromkeys("木火土金水", 18.0)
+    ratios = iter([{**base, "水": natal_water}, {**base, "水": 30.0}])
+    monkeypatch.setattr(ee, "_to_ratios", lambda scores: next(ratios))
+    mech = ee.analyze_elemental_mechanics(natal, transit, wuyun)
+    out = ee.compare_schools_analysis(natal, transit, wuyun, mech)
+    note = next(n for n in mech["运气共振分析"] if n.startswith("同气相求"))
+    assert ("部分同源" in note) is flagged
+    assert ("部分同源" in out["判定依据来源"]["其他依据"]["内经运气派"]) is flagged

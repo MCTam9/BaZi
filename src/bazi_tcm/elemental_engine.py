@@ -325,6 +325,15 @@ def _strength_source(el: str, label: str, in_natal: bool, natal: dict[str, float
     return f"合盘{label}之{el}（原局 {natal[el]}%，加岁运后 {combined[el]}%）"
 
 
+def _same_season_note(el: str, transit_pillars: list[dict[str, Any]]) -> str:
+    """某行仅因岁运才旺时，若由流年、流月带来，则与五运六气取自同一岁月，不是另一项证据。"""
+    carriers = [p["柱名"] for p in transit_pillars if el in (p["天干五行"], p["地支五行"])]
+    shared = [name for name in carriers if name in ("流年", "流月")]
+    if not shared:
+        return ""
+    return f"；此{el}旺非原局本有，由{'、'.join(carriers)}带来，其中{'、'.join(shared)}与五运六气取自同一岁月，部分同源，不可称为独立印证"
+
+
 def analyze_elemental_mechanics(
     natal_chart: dict[str, Any],
     transit_info: dict[str, Any] | None = None,
@@ -433,9 +442,11 @@ def analyze_elemental_mechanics(
         climate_els = wuyun_info["当期主导气候五行"]
         for el in climate_els:
             if el in strong_elements:
-                source = _strength_source(el, "偏旺", natal_ratios[el] >= 28.0, natal_ratios, ratios)
+                natal_strong = natal_ratios[el] >= 28.0
+                source = _strength_source(el, "偏旺", natal_strong, natal_ratios, ratios)
+                overlap = "" if natal_strong else _same_season_note(el, transit_pillars)
                 wuyun_resonance.append(
-                    f"同气相求：当期五运六气主导{el}，叠加{source}，需防{WUXING_TCM_TABLE[el]['五脏']}系过亢"
+                    f"同气相求：当期五运六气主导{el}，叠加{source}，需防{WUXING_TCM_TABLE[el]['五脏']}系过亢{overlap}"
                 )
                 mechanisms.append(f"运气共振{el}旺")
             elif el in deficient_elements:
@@ -669,6 +680,6 @@ def compare_schools_analysis(
         "八字四派视角": bazi_schools,
         "中医四派视角": tcm_schools,
         "流派核心分歧提示": potential_divergences,
-        "判定依据来源": describe_shared_inputs(climate, mechs),
+        "判定依据来源": describe_shared_inputs(climate, mechs, mechanics["运气共振分析"]),
     }
 

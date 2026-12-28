@@ -80,7 +80,9 @@ def _six_channel(climate: dict[str, Any], mechs: list[str], guest_qi: str) -> tu
     return f"{channel}病的提纲与辨治", [f"{channel}之为病", f"{channel}病"]
 
 
-def describe_shared_inputs(climate: dict[str, Any], mechs: list[str]) -> dict[str, Any]:
+def describe_shared_inputs(
+    climate: dict[str, Any], mechs: list[str], resonance: list[str] | None = None
+) -> dict[str, Any]:
     """列明各派结论取自哪些盘面数据，防止把同源结论当作多方印证。"""
     cold, hot, damp, dry = _climate_flags(climate)
     yin_deficient = "火炎水涸" in mechs or "水不涵木" in mechs
@@ -93,6 +95,8 @@ def describe_shared_inputs(climate: dict[str, Any], mechs: list[str]) -> dict[st
         "盲派": "干支作用、宫位与神煞",
         "内经运气派": "岁次与节气",
     }
+    if any("部分同源" in note for note in resonance or []):
+        other["内经运气派"] = "岁次与节气（其中「同气相求」与流年、流月部分同源，不可称为独立印证）"
     if channel_by_climate:
         shared.append("经方六经派")
     else:
