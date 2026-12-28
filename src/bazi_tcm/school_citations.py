@@ -32,8 +32,8 @@ _GEJU_TERMS = {
     "月劫": ("建禄月劫", "阳刃格", "官煞制刃"),
 }
 
-# 机制标签中为典籍成语、可直接检索者
-_CLASSIC_PATTERNS = ("木坚金缺", "金多火熄", "土重木折", "火炎土燥", "金寒水冷")
+# 机制标签中为典籍成语、可直接检索者；「金寒水冷」「火炎土燥」属寒热燥湿，归调候，不入旺衰派
+_CLASSIC_PATTERNS = ("木坚金缺", "金多火熄", "土重木折")
 
 
 def _climate_flags(climate: dict[str, Any]) -> tuple[bool, bool, bool, bool]:
@@ -78,6 +78,31 @@ def _six_channel(climate: dict[str, Any], mechs: list[str], guest_qi: str) -> tu
         return "水气内停如何辨治", ["有水气", "真武汤"]
     channel = guest_qi[:2]
     return f"{channel}病的提纲与辨治", [f"{channel}之为病", f"{channel}病"]
+
+
+def describe_shared_inputs(climate: dict[str, Any], mechs: list[str]) -> dict[str, Any]:
+    """列明各派结论取自哪些盘面数据，防止把同源结论当作多方印证。"""
+    cold, hot, damp, dry = _climate_flags(climate)
+    yin_deficient = "火炎水涸" in mechs or "水不涵木" in mechs
+    channel_by_climate = cold or ("木郁乘土" not in mechs and ((hot and dry) or ((damp or dry) and not yin_deficient)))
+    shared = ["调候派（岁运评估）", "补土派", "扶阳派"]
+    other = {
+        "格局派": "月令藏干与透干",
+        "调候派（穷通字典）": "日主与月令",
+        "旺衰派": "原局五行生扶占比",
+        "盲派": "干支作用、宫位与神煞",
+        "内经运气派": "岁次与节气",
+    }
+    if channel_by_climate:
+        shared.append("经方六经派")
+    else:
+        other["经方六经派"] = "五行机制标签或当令客气"
+    return {
+        "同用寒热燥湿分值": shared,
+        "分值": f"寒热 {climate['寒热分值']}、燥湿 {climate['燥湿分值']}",
+        "其他依据": other,
+        "读法": "同用一组分值的流派结论相近，属同源推演，只算一项依据，不得称为相互印证；其他各派依据不同，但多同出一个生辰，也并非完全独立。",
+    }
 
 
 def _spleen(climate: dict[str, Any], mechs: list[str]) -> tuple[str, list[str]]:

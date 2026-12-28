@@ -10,6 +10,7 @@ from mcp.server.mcpserver import MCPServer
 
 from .calibration import calibrate_schools_for_profile
 from .calendar_engine import calculate_natal_chart, calculate_transit_pillars
+from .commentary import label_commentary
 from .db import (
     TERM_COUNT_CAP,
     count_term_matches,
@@ -301,6 +302,7 @@ def search_classics(
             mode=mode if mode in ("hybrid", "vector", "lexical") else "hybrid",
             rerank=rerank,
         )
+        rows = label_commentary(conn, rows)
         safety = scan_passages_safety(rows)
         return _to_json(
             {
@@ -561,7 +563,7 @@ def compare_schools(profile_name: str, target_date: str, location: str = "") -> 
         ranked, rerank_skipped = rerank_groups(candidates)
         weak_schools: dict[str, str] = {"盲派": "馆藏未单列盲派典籍，盲派观点无条文佐证。"}
         for (school_tag, _, _), hits in zip(school_queries, ranked):
-            citations_by_school[school_tag] = pick(hits)
+            citations_by_school[school_tag] = label_commentary(conn, pick(hits))
             if not hits:
                 weak_schools[school_tag] = "未检得切合命局的条文，不可引用他条代替。"
             elif rerank_skipped is None and all("相关性提示" in h for h in citations_by_school[school_tag]):

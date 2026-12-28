@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .qiongtong_shensha import calculate_shensha, evaluate_qiongtong_tiaohou
-from .school_citations import build_school_searches
+from .school_citations import build_school_searches, describe_shared_inputs
 from .constants import (
     BRANCH_CLASHES,
     BRANCH_DESTRUCTIONS,
@@ -67,20 +67,32 @@ def _to_ratios(scores: dict[str, float]) -> dict[str, float]:
     return {el: round(val / total * 100, 1) for el, val in scores.items()}
 
 
+# 旺衰分界（生扶占比 %）；距分界不超过 _STRENGTH_MARGIN 个百分点者附「界线提示」
+_STRONG_FROM, _WEAK_UNTIL, _STRENGTH_MARGIN = 58.0, 36.0, 2.0
+
+
 def _day_master_strength(ratios: dict[str, float], dm_el: str) -> dict[str, str]:
     """按印比（生扶）与克泄耗占比给出日主旺衰态势。"""
     support_pct = round(ratios[dm_el] + ratios[GENERATED_BY[dm_el]], 1)
-    if support_pct >= 58.0:
+    if support_pct >= _STRONG_FROM:
         verdict = "日主偏旺（印比势强，宜克泄耗或顺势流通）"
-    elif support_pct <= 36.0:
+    elif support_pct <= _WEAK_UNTIL:
         verdict = "日主偏弱（克泄耗重，宜印比扶身或通关化煞）"
     else:
         verdict = "日主中和（重在格局清浊、调候与做功效率）"
-    return {
+    result = {
         "生扶占比": f"{support_pct}%",
         "克泄耗占比": f"{round(100.0 - support_pct, 1)}%",
         "态势": verdict,
     }
+    for line, name in ((_WEAK_UNTIL, "偏弱"), (_STRONG_FROM, "偏旺")):
+        gap = round(support_pct - line, 1)
+        if abs(gap) <= _STRENGTH_MARGIN:
+            result["界线提示"] = (
+                f"生扶占比 {support_pct}% 与{name}分界（{line:.0f}%）仅差 {abs(gap)} 个百分点，"
+                "旺衰判断不宜定论；典籍若有不同论断，应并列说明"
+            )
+    return result
 
 
 # 原局四柱的气候权重之和（月柱2.5 + 日柱1.5 + 年柱、时柱各1.0），阈值均以此为基准
@@ -490,7 +502,55 @@ def _infer_geju(natal_chart: dict[str, Any]) -> dict[str, str]:
         ge_name = f"{ten_god}格"
         usage = "四凶神格（原则宜逆用：七杀宜制化、伤官宜配印或生财）"
 
-    return {"主格局": ge_name, "取格依据": basis, "取用原则": usage}
+    return {"主格局": ge_name, "格神天干": chosen["天干"], "取格依据": basis, "取用原则": usage}
+
+
+def _tiaohou_geju_conflicts(
+    geju: dict[str, str], tiaohou: dict[str, Any], transit_info: dict[str, Any]
+) -> list[str]:
+    """
+    比对调候用神与顺用格局的格神：首取用神克、合格神为主要分歧，其余用神为次要分歧。
+    逆用格局（七杀、伤官等）本喜制化，建禄、阳刃不以月令为用，均不在此列。
+    """
+    needs = list(tiaohou.get("主调候用神落地", {}))
+    if not geju["取用原则"].startswith("四吉神格") or not needs:
+        return []
+    # 首取次序以要诀行文为准（去掉“八月甲木”等题头），要诀未提及者排后
+    heading = tiaohou["日主月令"][0]
+    advice = tiaohou["穷通要诀"].replace(heading + STEM_INFO[heading]["element"], "", 1)
+    needs.sort(key=lambda stem: advice.find(stem) if stem in advice else len(advice))
+    ge, god = geju["主格局"], geju["格神天干"]
+    god_el = STEM_INFO[god]["element"]
+    transit_stems = {p["天干"] for p in transit_info.get("岁运柱列表", [])}
+
+    def _clash(stem: str) -> str | None:
+        if frozenset((stem, god)) in STEM_COMBINATIONS:
+            return f"「{stem}」合格神「{god}」" + ("（贪合忘官）" if ge == "正官格" else "")
+        if CONTROLS[STEM_INFO[stem]["element"]] == god_el:
+            return f"「{stem}」克格神「{god}」"
+        if ge == "正官格" and stem != god and STEM_INFO[stem]["element"] == god_el:
+            return f"「{stem}」为七杀，与正官「{god}」混杂"
+        return None
+
+    def _presence(stem: str) -> str:
+        natal = tiaohou["主调候用神落地"][stem]
+        parts = [natal] if natal.startswith("原局") else []
+        if stem in transit_stems:
+            parts.append("当期岁运透干")
+        elif natal == "岁运补足":
+            parts.append("当期岁运藏支")
+        return "、".join(parts) or "原局与当期岁运俱缺，仅为理论分歧"
+
+    found = [(i, clash, _presence(stem)) for i, stem in enumerate(needs) if (clash := _clash(stem))]
+    out = [
+        f"【主要】调候派首取{clash.split('」')[0]}」，格局派则忌之：{clash}，有损{ge}（{where}）。两派取用方向相反，不可归为共识。"
+        for i, clash, where in found
+        if i == 0
+    ]
+    minor = [f"{clash}（{where}）" for i, clash, where in found if i > 0]
+    if minor:
+        out.append(f"【次要】其余调候用神亦有碍{ge}者：{'；'.join(minor)}。")
+    return out
 
 
 def compare_schools_analysis(
@@ -585,7 +645,7 @@ def compare_schools_analysis(
     }
 
     # 显式标出可能产生流派分歧的点，提示 AI 重点对比说明
-    potential_divergences: list[str] = []
+    potential_divergences = _tiaohou_geju_conflicts(geju, mechanics.get("穷通调候评估", {}), transit_info)
     if climate["寒热分值"] <= -2.5 and mechanics["日主旺衰参考"]["日主五行"] in ("水", "金"):
         potential_divergences.append("旺衰派若见金水过旺主泄耗，调候派与扶阳派则更强调必须先见丙丁暖局温阳，顺序有先后之别。")
     if climate["寒热分值"] >= 3.0 and climate["燥湿分值"] <= -2.0:
@@ -593,11 +653,12 @@ def compare_schools_analysis(
     if chuan_hits or tomb_hits:
         potential_divergences.append("盲派极重地支穿害与墓库冲开论具体事件应期，传统格局/旺衰派对此权重较低，宜并列对照。")
     if not potential_divergences:
-        potential_divergences.append("各派主线相对一致，可重点对比格局成败（社会/事业面）与调候运气（身心/体质面）的侧重差异。")
+        potential_divergences.append("未触发预置分歧规则，不等于各派一致；仍须逐派核对喜忌，勿自行归并为共识。")
 
     return {
         "八字四派视角": bazi_schools,
         "中医四派视角": tcm_schools,
         "流派核心分歧提示": potential_divergences,
+        "判定依据来源": describe_shared_inputs(climate, mechs),
     }
 
