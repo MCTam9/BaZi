@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -437,6 +438,18 @@ views:
     }
 
 
+def _card_height(text: str, width: int) -> int:
+    """按 Obsidian 默认排版（正文 16px、行高 24px）估算卡片所需高度，避免文字溢出。"""
+
+    def rows(line: str, font: float, room: float) -> int:
+        used = sum(font if ord(ch) > 0x2E80 else font * (0.35 if ch in "· " else 0.62) for ch in line)
+        return max(1, math.ceil(used / room))
+
+    heading, *items = re.sub(r"<[^>]+>", "", text).split("\n")
+    body = sum(rows(item.removeprefix("- "), 16, width - 80) * 24 + 3 for item in items)
+    return 76 + rows(heading.lstrip("# "), 21, width - 34) * 28 + body
+
+
 def export_natal_canvas(
     profile_name: str,
     natal_chart: dict[str, Any],
@@ -451,12 +464,11 @@ def export_natal_canvas(
     edges: list[dict[str, Any]] = []
 
     # 顶部：原局四柱卡片
-    pillar_x = -460
-    pillar_ids: list[str] = []
+    pillar_w, pillar_gap = 310, 30
+    pillar_x = -(4 * pillar_w + 3 * pillar_gap) // 2
     for idx, p in enumerate(natal_chart["四柱"]):
         nid = _hex16(f"{profile_name}_pillar_{idx}")
-        pillar_ids.append(nid)
-        hidden_str = "、".join(f"{colorize_ganzhi(h['天干'])}({h['十神']})" for h in p["藏干"])
+        hidden_str = " · ".join(f"{colorize_ganzhi(h['天干'])}{h['十神']}" for h in p["藏干"])
         text = (
             f"### {p['柱名']}：{colorize_ganzhi(p['干支'])}\n"
             f"- 十神：{p['十神']}\n"
@@ -467,55 +479,70 @@ def export_natal_canvas(
             {
                 "id": nid,
                 "type": "text",
-                "x": pillar_x + idx * 250,
-                "y": -260,
-                "width": 220,
-                "height": 170,
+                "x": pillar_x + idx * (pillar_w + pillar_gap),
+                "y": 0,
+                "width": pillar_w,
+                "height": _card_height(text, pillar_w),
                 "color": WUXING_COLORS[p["天干五行"]],
                 "text": text,
             }
         )
 
-    # 中部：五行能量节点（按木火土金水环形分布）
+    pillar_h = max(n["height"] for n in nodes)
+    for n in nodes:
+        n["height"] = pillar_h
+
+    # 中部：五行能量节点（按木火土金水环形分布）；y 为环内相对位置，待卡片高度定后换算
+    el_w = 270
     element_layout = {
-        "木": (-340, 20),
-        "火": (0, -40),
-        "土": (340, 20),
-        "金": (220, 260),
-        "水": (-220, 260),
+        "木": (-520, 0.7),
+        "火": (-el_w // 2, 0),
+        "土": (520 - el_w, 0.7),
+        "金": (70, 2.1),
+        "水": (-70 - el_w, 2.1),
     }
     el_ids: dict[str, str] = {}
     ratios = mechanics["合盘五行占比"]
-    for el, (x, y) in element_layout.items():
+    el_nodes: list[dict[str, Any]] = []
+    for el, (x, _) in element_layout.items():
         nid = _hex16(f"{profile_name}_el_{el}")
         el_ids[el] = nid
         tcm = WUXING_TCM_TABLE[el]
         state = "偏旺" if el in mechanics["偏旺五行"] else ("偏弱" if el in mechanics["偏弱五行"] else "中和")
-        nodes.append(
+        text = (
+            f"### {colorize_element(el)}（{ratios[el]} · {state}）\n"
+            f"- 脏腑：{tcm['五脏']}/{tcm['六腑']}\n"
+            f"- 情志：{tcm['五志']}｜五气：{tcm['五气']}"
+        )
+        el_nodes.append(
             {
                 "id": nid,
                 "type": "text",
                 "x": x,
-                "y": y,
-                "width": 210,
-                "height": 145,
+                "y": 0,
+                "width": el_w,
+                "height": _card_height(text, el_w),
                 "color": WUXING_COLORS[el],
-                "text": (
-                    f"## {colorize_element(el)}（{ratios[el]} · {state}）\n"
-                    f"- 脏腑：{tcm['五脏']}/{tcm['六腑']}\n"
-                    f"- 情志：{tcm['五志']}｜五气：{tcm['五气']}"
-                ),
+                "text": text,
             }
         )
+    el_h = max(n["height"] for n in el_nodes)
+    for n, (_, step) in zip(el_nodes, element_layout.values()):
+        n["height"] = el_h
+        n["y"] = pillar_h + 80 + round(step * (el_h + 20))
+    nodes += el_nodes
 
-    # 五行相生连线
+    # 五行相生连线（固定出入边，连线不穿过卡片文字）
+    sides = {"木": ("top", "left"), "火": ("right", "top"), "土": ("bottom", "top"), "金": ("left", "right"), "水": ("top", "bottom")}
     gen_pairs = [("木", "火"), ("火", "土"), ("土", "金"), ("金", "水"), ("水", "木")]
     for src, dst in gen_pairs:
         edges.append(
             {
                 "id": _hex16(f"{profile_name}_gen_{src}_{dst}"),
                 "fromNode": el_ids[src],
+                "fromSide": sides[src][0],
                 "toNode": el_ids[dst],
+                "toSide": sides[src][1],
                 "color": WUXING_COLORS[src],
                 "label": "生",
             }
@@ -525,22 +552,24 @@ def export_natal_canvas(
     climate = mechanics["寒热燥湿调候"]
     mechs = "、".join(mechanics["衍生病机与命理机制标签"]) or "中和无显性偏枯"
     summary_id = _hex16(f"{profile_name}_summary")
+    summary_w = 680
+    summary = (
+        f"### {profile_name} · 原局调候与机制总览\n"
+        f"- 八字：{colorize_ganzhi(natal_chart['八字简写'])}（{natal_chart['造别']}）\n"
+        f"- 寒热燥湿：{climate['寒热倾向']} / {climate['燥湿倾向']}\n"
+        f"- 调候提示：{'；'.join(climate['调候提示'])}\n"
+        f"- 核心机制：{mechs}"
+    )
     nodes.append(
         {
             "id": summary_id,
             "type": "text",
-            "x": -210,
-            "y": 460,
-            "width": 480,
-            "height": 180,
+            "x": -summary_w // 2,
+            "y": max(n["y"] for n in el_nodes) + el_h + 60,
+            "width": summary_w,
+            "height": _card_height(summary, summary_w),
             "color": "6",
-            "text": (
-                f"### {profile_name} · 原局调候与机制总览\n"
-                f"- 八字：{colorize_ganzhi(natal_chart['八字简写'])}（{natal_chart['造别']}）\n"
-                f"- 寒热燥湿：{climate['寒热倾向']} / {climate['燥湿倾向']}\n"
-                f"- 调候提示：{'；'.join(climate['调候提示'])}\n"
-                f"- 核心机制：{mechs}"
-            ),
+            "text": summary,
         }
     )
 

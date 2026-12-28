@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from bazi_tcm.calendar_engine import calculate_natal_chart, calculate_transit_pillars
 from bazi_tcm.db import (
     get_connection,
@@ -16,6 +18,7 @@ from bazi_tcm.db import (
 from bazi_tcm.elemental_engine import analyze_elemental_mechanics
 from bazi_tcm.knowledge_graph import expand_elemental_web, seed_knowledge_base
 from bazi_tcm.obsidian_bridge import (
+    _card_height,
     export_life_event_note,
     export_natal_canvas,
     export_reading_note,
@@ -311,3 +314,25 @@ def test_concept_cards_all_five_elements_tagged(tmp_path: Path):
         assert '五行: "火"' not in fm
         assert '- "火"' not in fm
     conn.close()
+
+
+@pytest.mark.parametrize("birth", ["1992-09-25T03:30:00", "1968-07-08T11:00:00", "1985-02-20T06:10:00"])
+def test_canvas_cards_fit_their_text_and_do_not_overlap(tmp_path, birth):
+    natal = calculate_natal_chart(birth, gender="女")
+    path = export_natal_canvas("名字较长的测试命主", natal, analyze_elemental_mechanics(natal), vault_path=tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    nodes = data["nodes"]
+    for n in nodes:
+        # Obsidian 实测：标题行 28px、正文每行 24px，另有标题与上下留白
+        assert n["height"] >= 100 + 24 * n["text"].count("\n")
+    for i, a in enumerate(nodes):
+        for b in nodes[i + 1 :]:
+            apart_x = a["x"] + a["width"] <= b["x"] or b["x"] + b["width"] <= a["x"]
+            apart_y = a["y"] + a["height"] <= b["y"] or b["y"] + b["height"] <= a["y"]
+            assert apart_x or apart_y
+    assert all(e["fromSide"] and e["toSide"] for e in data["edges"])
+
+
+def test_canvas_card_grows_with_long_text():
+    short, long = "### 标题\n- 调候提示：平", "### 标题\n- 调候提示：" + "寒湿偏重" * 30
+    assert _card_height(long, 680) >= _card_height(short, 680) + 24 * 2
