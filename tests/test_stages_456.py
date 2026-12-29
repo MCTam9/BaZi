@@ -202,3 +202,24 @@ def test_golden_cases_regression(tmp_path: Path):
                 assert any(w.startswith(f"{herb}：") for w in res["峻烈与有毒药味警示"]), cid
 
     conn.close()
+
+
+def test_calibration_recognises_everyday_symptom_words():
+    from bazi_tcm.calibration import _match_school_hits
+
+    mech = {
+        "衍生病机与命理机制标签": ["寒湿困脾"],
+        "寒热燥湿调候": {"寒热分值": -5.0, "燥湿分值": 4.0},
+        "作用关系汇总": [],
+    }
+
+    def hits(description: str) -> set[str]:
+        event = {"title": "记录", "category": "健康", "description": description, "tags_json": "[]"}
+        return set(_match_school_hits(event, mech, {})) & {"调候派", "补土派", "扶阳派"}
+
+    assert hits("发烧三天") == hits("发热三天") == {"调候派"}
+    assert hits("流鼻血") == {"调候派"}
+    # 感冒咳嗽不分寒热，不能算作偏寒的证据
+    assert hits("感冒咳嗽流鼻涕") == {"调候派"}
+    assert hits("拉肚子") == hits("腹泻便溏") == {"调候派", "补土派", "扶阳派"}
+    assert hits("入职第一天") == set()

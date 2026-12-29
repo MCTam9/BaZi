@@ -25,9 +25,11 @@ ALL_SCHOOLS = (
     "扶阳派",
 )
 
-COLD_WORDS = ("冷", "寒", "畏寒", "手足冰凉", "冰冷", "腹泻", "泄泻", "便溏", "怕冷", "嗜睡", "痛经")
-HEAT_DRY_WORDS = ("热", "燥", "口干", "咽痛", "上火", "失眠", "烦躁", "便秘", "痤疮", "眼干", "口腔溃疡", "盗汗")
-DIGEST_WORDS = ("胃", "脾", "胀", "消化", "食欲", "纳差", "反酸", "恶心", "腹满", "痰湿", "湿重", "倦怠", "乏力", "便溏")
+COLD_WORDS = ("冷", "寒", "畏寒", "手足冰凉", "冰冷", "腹泻", "泄泻", "便溏", "怕冷", "嗜睡", "痛经", "拉肚子")
+HEAT_DRY_WORDS = ("热", "燥", "口干", "咽痛", "上火", "失眠", "烦躁", "便秘", "痤疮", "眼干", "口腔溃疡", "盗汗", "发烧", "鼻血", "喉咙痛", "嗓子疼", "睡不着", "长痘")
+# 外感症状寒热皆可见：只算寒热失衡（调候派），不当作偏寒的证据（扶阳派）
+EXTERIOR_WORDS = ("感冒", "流感", "咳嗽", "鼻涕", "鼻塞", "打喷嚏")
+DIGEST_WORDS = ("胃", "脾", "胀", "消化", "食欲", "纳差", "反酸", "恶心", "腹满", "痰湿", "湿重", "倦怠", "乏力", "便溏", "拉肚子", "肚子痛", "腹痛", "呕吐")
 CHANGE_WORDS = ("变动", "跳槽", "换工作", "搬家", "冲突", "吵架", "受伤", "手术", "破财", "住院", "疾病", "就医", "体检")
 
 
@@ -55,7 +57,7 @@ def _match_school_hits(
     # 2. 调候派：寒热/燥湿失衡或穷通调候缺失，且事件呈寒/热燥倾向
     qt_missing = "全盘缺失" in str(qt.get("主调候用神落地", {}))
     climate_skew = abs(float(climate["寒热分值"])) >= 2.5 or abs(float(climate["燥湿分值"])) >= 2.5
-    if (qt_missing or climate_skew) and (any(w in text for w in COLD_WORDS) or any(w in text for w in HEAT_DRY_WORDS)):
+    if (qt_missing or climate_skew) and any(w in text for w in COLD_WORDS + HEAT_DRY_WORDS + EXTERIOR_WORDS):
         hits.append("调候派")
 
     # 3. 旺衰派：存在五行阻滞战克/亢害反侮
