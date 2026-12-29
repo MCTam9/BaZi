@@ -766,6 +766,10 @@ def insert_life_event(
     return int(cur.lastrowid)
 
 
+# 此标签表示记录的是一段时间的状态，日期只是录入日，不可按日比对
+ONGOING_TAG = "持续状态"
+
+
 def query_similar_life_events(
     conn: sqlite3.Connection,
     profile_name: str,
@@ -788,6 +792,9 @@ def query_similar_life_events(
         ev_tags = json.loads(ev["tags_json"])
         overlap_mechs = sorted(mech_set.intersection(ev_mechs))
         overlap_gz = [t for t in gz_set if t and t in (ev["transit_ganzhi"] or "")]
+        if ONGOING_TAG in ev_tags:  # 流月、流日与当日机制都取自录入日，只有流年可比
+            overlap_mechs = []
+            overlap_gz = [t for t in overlap_gz if f"流年{t}" in ev["transit_ganzhi"]]
         score = len(overlap_mechs) * 3 + len(overlap_gz) * 2
         if not mech_set and not gz_set:
             score = 1

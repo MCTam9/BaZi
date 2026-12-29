@@ -99,6 +99,32 @@ def _day_master_strength(ratios: dict[str, float], dm_el: str) -> dict[str, str]
 _NATAL_CLIMATE_WEIGHT = 6.0
 
 
+def climate_labels(temp_score: float, moisture_score: float) -> tuple[str, str]:
+    """寒热、燥湿分值对应的倾向名称。"""
+    if temp_score >= 4.0:
+        temp_label = "偏热炎燥"
+    elif temp_score >= 1.5:
+        temp_label = "偏温"
+    elif temp_score <= -4.0:
+        temp_label = "偏寒凝滞"
+    elif temp_score <= -1.5:
+        temp_label = "偏凉"
+    else:
+        temp_label = "寒温中和"
+
+    if moisture_score >= 4.0:
+        moist_label = "湿重水旺"
+    elif moisture_score >= 1.5:
+        moist_label = "偏润"
+    elif moisture_score <= -4.0:
+        moist_label = "燥烈缺津"
+    elif moisture_score <= -1.5:
+        moist_label = "偏燥"
+    else:
+        moist_label = "润燥中和"
+    return temp_label, moist_label
+
+
 def _compute_climate(pillars: list[dict[str, Any]]) -> dict[str, Any]:
     """评估命局与岁运的寒热燥湿（调候状态）；分值按柱权重归一，加入岁运柱不会虚增幅度。"""
     temp_score = 0.0
@@ -129,27 +155,7 @@ def _compute_climate(pillars: list[dict[str, Any]]) -> dict[str, Any]:
         temp_score *= _NATAL_CLIMATE_WEIGHT / total_weight
         moisture_score *= _NATAL_CLIMATE_WEIGHT / total_weight
 
-    if temp_score >= 4.0:
-        temp_label = "偏热炎燥"
-    elif temp_score >= 1.5:
-        temp_label = "偏温"
-    elif temp_score <= -4.0:
-        temp_label = "偏寒凝滞"
-    elif temp_score <= -1.5:
-        temp_label = "偏凉"
-    else:
-        temp_label = "寒温中和"
-
-    if moisture_score >= 4.0:
-        moist_label = "湿重水旺"
-    elif moisture_score >= 1.5:
-        moist_label = "偏润"
-    elif moisture_score <= -4.0:
-        moist_label = "燥烈缺津"
-    elif moisture_score <= -1.5:
-        moist_label = "偏燥"
-    else:
-        moist_label = "润燥中和"
+    temp_label, moist_label = climate_labels(temp_score, moisture_score)
 
     tiaohou_needs = []
     if temp_score <= -2.5:

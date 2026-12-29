@@ -5,15 +5,18 @@ from __future__ import annotations
 import html
 import json
 import re
-from datetime import datetime
+from collections import Counter
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from .calendar_engine import calculate_transit_pillars
 from .constants import FIVE_ELEMENTS, WUXING_COLORS as ELEMENT_COLORS
-from .elemental_engine import analyze_elemental_mechanics
+from .elemental_engine import analyze_elemental_mechanics, climate_labels
 from .obsidian_bridge import _format_frontmatter, _safe_filename, get_content_dir
 from .wuyun_liuqi import calculate_wuyun_liuqi
+
+SAMPLING_NOTE = "各点为逐日均值：年取立春至次年立春，月取当月交节至下一节；相差数分属正常波动，不宜据此分优劣"
 
 
 def _parse_ratio_float(ratio_str: str) -> float:
@@ -30,6 +33,14 @@ def _tiaohou_score(qt_eval: dict[str, Any]) -> int:
     if "岁运补足" in vals:
         return 1
     return 0
+
+
+def _stress_level(score: float) -> str:
+    if score < 35.0:
+        return "平稳顺遂"
+    if score <= 60.0:
+        return "中度波动"
+    return "重点调养窗口"
 
 
 def _compute_stress_index(
@@ -70,13 +81,110 @@ def _compute_stress_index(
     wy_pen = min(16.0, wy_pen)
 
     score = round(min(100.0, climate_pen + bn_pen + hit_pen + th_pen + wy_pen), 1)
-    if score < 35.0:
-        level = "平稳顺遂"
-    elif score <= 60.0:
-        level = "中度波动"
-    else:
-        level = "重点调养窗口"
-    return score, level
+    return score, _stress_level(score)
+
+
+def _sample_probe(natal_chart: dict[str, Any], probe: str) -> dict[str, Any]:
+    """计算单个日期锚点的岁运、五运六气、五行占比、气候分值与承压指数。"""
+    transit = calculate_transit_pillars(natal_chart, probe)
+    wuyun = calculate_wuyun_liuqi(probe)
+    mech = analyze_elemental_mechanics(natal_chart, transit, wuyun)
+    qt_eval = mech.get("穷通调候评估") or {}
+    th_score = _tiaohou_score(qt_eval)
+    stress, level = _compute_stress_index(mech, wuyun, th_score)
+    el_nums = {el: _parse_ratio_float(mech["合盘五行占比"][el]) for el in FIVE_ELEMENTS}
+
+    pulse_events: list[str] = []
+    for it in mech["作用关系汇总"]:
+        if it["范围"] == "岁运引动原局" and it["类型"] in ("地支六冲", "地支穿害", "地支三刑", "地支六合", "天干五合"):
+            pulse_events.append(f"{it['类型']}:{it['名称']}({it.get('涉及', '')})")
+        if it.get("墓库效用"):
+            pulse_events.append(it["墓库效用"])
+    for sh in (mech.get("核心神煞") or {}).get("重点引动提示") or []:
+        if "无核心" not in sh:
+            pulse_events.append(sh)
+    for ty in wuyun.get("运气同化") or []:
+        if "无特殊" not in ty:
+            pulse_events.append(ty)
+
+    return {
+        "查询锚点": probe,
+        "大运": transit["当前大运"],
+        "流年": transit["流年干支"],
+        "流月": transit["流月干支"],
+        "五运六气": f"{wuyun['中运']}｜{wuyun['司天']}司天｜{wuyun['当前气步']['气步']}{wuyun['当前气步']['客气']}",
+        "五行占比数值": el_nums,
+        "寒热分值": float(mech["寒热燥湿调候"]["寒热分值"]),
+        "燥湿分值": float(mech["寒热燥湿调候"]["燥湿分值"]),
+        "寒热倾向": mech["寒热燥湿调候"]["寒热倾向"],
+        "燥湿倾向": mech["寒热燥湿调候"]["燥湿倾向"],
+        "调候到位分": th_score,
+        "穷通总评": qt_eval.get("调候成败总评", ""),
+        "体质承压指数": stress,
+        "承压等级": level,
+        "关键脉冲事件": pulse_events,
+        "核心机制": mech["衍生病机与命理机制标签"],
+    }
+
+
+def _days_sharing_pillar(natal_chart: dict[str, Any], anchor: date, pillar: str) -> list[dict[str, Any]]:
+    """自锚点向前后逐日延伸，取得同一流年或流月（以节气为界）的全部日子。"""
+    first = _sample_probe(natal_chart, anchor.isoformat())
+    before: list[dict[str, Any]] = []
+    after: list[dict[str, Any]] = []
+    for bucket, step in ((before, -1), (after, 1)):
+        day = anchor + timedelta(days=step)
+        while (sample := _sample_probe(natal_chart, day.isoformat()))[pillar] == first[pillar]:
+            bucket.append(sample)
+            day += timedelta(days=step)
+    return [*reversed(before), first, *after]
+
+
+def _summarize_days(label: str, days: list[dict[str, Any]], yearly: bool) -> dict[str, Any]:
+    """将一段日子逐日的读数取均值，避免以单日代表整月或整年。"""
+    n = len(days)
+
+    def mean(values: Any, digits: int) -> float:
+        return round(sum(values) / n, digits)
+
+    def most_common(values: Any) -> str:
+        return Counter(values).most_common(1)[0][0]
+
+    temp = mean((d["寒热分值"] for d in days), 2)
+    moist = mean((d["燥湿分值"] for d in days), 2)
+    temp_label, moist_label = climate_labels(temp, moist)
+    scores = [d["体质承压指数"] for d in days]
+    stress = mean(scores, 1)
+
+    # 年度只列大运、流年引动；月度另列流月引动。只在少数日子出现者不代表整段时间。
+    passing = ("流月", "流日") if yearly else ("流日",)
+    pulses = Counter(
+        ev for d in days for ev in dict.fromkeys(d["关键脉冲事件"]) if not any(word in ev for word in passing)
+    )
+    mechanisms = Counter(tag for d in days for tag in d["核心机制"])
+
+    # 五运六气的气步逐段更替，年度只保留中运与司天
+    qi = most_common("｜".join(d["五运六气"].split("｜")[:2]) if yearly else d["五运六气"] for d in days)
+    return {
+        "时间标签": label,
+        "查询锚点": f"{days[0]['查询锚点']} 至 {days[-1]['查询锚点']}（{n} 日均值）",
+        "大运": " → ".join(dict.fromkeys(d["大运"] for d in days)),
+        "流年": most_common(d["流年"] for d in days),
+        "流月": "全年" if yearly else most_common(d["流月"] for d in days),
+        "五运六气": qi,
+        "五行占比数值": {el: mean((d["五行占比数值"][el] for d in days), 1) for el in FIVE_ELEMENTS},
+        "寒热分值": temp,
+        "燥湿分值": moist,
+        "寒热倾向": temp_label,
+        "燥湿倾向": moist_label,
+        "调候到位分": mean((d["调候到位分"] for d in days), 1),
+        "穷通总评": most_common(d["穷通总评"] for d in days),
+        "体质承压指数": stress,
+        "单日承压范围": f"{min(scores)}–{max(scores)}",
+        "承压等级": _stress_level(stress),
+        "关键脉冲事件": [ev for ev, count in pulses.most_common(10) if count * 3 >= n],
+        "核心机制": [tag for tag, count in mechanisms.most_common(5) if count * 3 >= n],
+    }
 
 
 def build_fortune_timeseries(
@@ -85,73 +193,36 @@ def build_fortune_timeseries(
     end_year: int,
     granularity: str = "年",
 ) -> dict[str, Any]:
-    """生成指定时间跨度的五行消长、寒热燥湿双轴、穷通调候与体质承压时间序列。"""
+    """生成指定时间跨度的五行消长、寒热燥湿双轴、穷通调候与体质承压时间序列。
+
+    各点均为逐日均值：年取立春至次年立春，月取当月交节至下一节。
+    """
     if start_year > end_year:
         start_year, end_year = end_year, start_year
 
     points: list[dict[str, Any]] = []
     if granularity == "月":
         capped_end = min(end_year, start_year + 2)
-        probes = [(f"{y}-{m:02d}", f"{y:04d}-{m:02d}-15") for y in range(start_year, capped_end + 1) for m in range(1, 13)]
+        for y in range(start_year, capped_end + 1):
+            for m in range(1, 13):
+                days = _days_sharing_pillar(natal_chart, date(y, m, 15), "流月")
+                points.append(_summarize_days(f"{y}-{m:02d}({days[0]['流月']})", days, yearly=False))
     else:
         capped_end = min(end_year, start_year + 29)
-        probes = [(f"{y}", f"{y:04d}-06-15") for y in range(start_year, capped_end + 1)]
-
-    for raw_label, probe in probes:
-        transit = calculate_transit_pillars(natal_chart, probe)
-        wuyun = calculate_wuyun_liuqi(probe)
-        mech = analyze_elemental_mechanics(natal_chart, transit, wuyun)
-        qt_eval = mech.get("穷通调候评估") or {}
-        th_score = _tiaohou_score(qt_eval)
-        stress, level = _compute_stress_index(mech, wuyun, th_score)
-
-        label = f"{raw_label}({transit['流年干支']})" if granularity == "年" else f"{raw_label}({transit['流月干支']})"
-        el_nums = {el: _parse_ratio_float(mech["合盘五行占比"][el]) for el in FIVE_ELEMENTS}
-
-        pulse_events: list[str] = []
-        for it in mech["作用关系汇总"]:
-            if it["范围"] == "岁运引动原局" and it["类型"] in ("地支六冲", "地支穿害", "地支三刑", "地支六合", "天干五合"):
-                pulse_events.append(f"{it['类型']}:{it['名称']}({it.get('涉及', '')})")
-            if it.get("墓库效用"):
-                pulse_events.append(it["墓库效用"])
-        for sh in (mech.get("核心神煞") or {}).get("重点引动提示") or []:
-            if "无核心" not in sh:
-                pulse_events.append(sh)
-        for ty in wuyun.get("运气同化") or []:
-            if "无特殊" not in ty:
-                pulse_events.append(ty)
-
-        points.append(
-            {
-                "时间标签": label,
-                "查询锚点": probe,
-                "大运": transit["当前大运"],
-                "流年": transit["流年干支"],
-                "流月": transit["流月干支"],
-                "五运六气": f"{wuyun['中运']}｜{wuyun['司天']}司天｜{wuyun['当前气步']['气步']}{wuyun['当前气步']['客气']}",
-                "五行占比数值": el_nums,
-                "寒热分值": float(mech["寒热燥湿调候"]["寒热分值"]),
-                "燥湿分值": float(mech["寒热燥湿调候"]["燥湿分值"]),
-                "寒热倾向": mech["寒热燥湿调候"]["寒热倾向"],
-                "燥湿倾向": mech["寒热燥湿调候"]["燥湿倾向"],
-                "调候到位分": th_score,
-                "穷通总评": qt_eval.get("调候成败总评", ""),
-                "体质承压指数": stress,
-                "承压等级": level,
-                "关键脉冲事件": pulse_events[:10],
-                "核心机制": mech["衍生病机与命理机制标签"],
-            }
-        )
+        for y in range(start_year, capped_end + 1):
+            days = _days_sharing_pillar(natal_chart, date(y, 6, 15), "流年")
+            points.append(_summarize_days(f"{y}({days[0]['流年']})", days, yearly=True))
 
     peak_stress = max(points, key=lambda p: p["体质承压指数"])
     coldest_wet = min(points, key=lambda p: p["寒热分值"] - p["燥湿分值"])
     hottest_dry = max(points, key=lambda p: p["寒热分值"] - p["燥湿分值"])
-    best_window = max(points, key=lambda p: (p["调候到位分"], -p["体质承压指数"]))
+    best_window = max(points, key=lambda p: (round(p["调候到位分"]), -p["体质承压指数"]))
 
     return {
         "原局八字": natal_chart["八字简写"],
         "造别": natal_chart["造别"],
         "粒度": granularity,
+        "采样口径": SAMPLING_NOTE,
         "起始年份": start_year,
         "结束年份": capped_end,
         "全局峰值摘要": {
@@ -299,7 +370,7 @@ def export_timeline_html(
 <body>
 <div class="wrap">
   <h1>{html.escape(profile_name)} · 运势与寒暖体质能量曲线</h1>
-  <div class="sub">原局八字：{html.escape(series_data['原局八字'])}（{html.escape(series_data['造别'])}）｜粒度：{html.escape(series_data['粒度'])}｜区间：{series_data['起始年份']}–{series_data['结束年份']}</div>
+  <div class="sub">原局八字：{html.escape(series_data['原局八字'])}（{html.escape(series_data['造别'])}）｜粒度：{html.escape(series_data['粒度'])}｜区间：{series_data['起始年份']}–{series_data['结束年份']}<br>{html.escape(series_data['采样口径'])}</div>
   <div class="kpis">{cards_html}</div>
   <div class="panel">{el_svg}<div class="legend">{legend_html}</div></div>
   <div class="panel">{clim_svg}</div>
@@ -319,7 +390,7 @@ function show(idx) {{
   document.querySelectorAll('.chip').forEach((el, i) => el.classList.toggle('active', i === idx));
   const els = Object.entries(p['五行占比数值']).map(([k, v]) => `${{k}}:${{v}}%`).join(' · ');
   const pulse = (p['关键脉冲事件'] || []).map(x => `<li>${{x}}</li>`).join('') || '<li>暂无显著冲穿脉冲</li>';
-  detail.innerHTML = `<strong>${{p['时间标签']}}</strong> ｜ 大运：${{p['大运']}} ｜ 承压：<b>${{p['体质承压指数']}}</b>（${{p['承压等级']}}）<br>`
+  detail.innerHTML = `<strong>${{p['时间标签']}}</strong> ｜ 大运：${{p['大运']}} ｜ 承压：<b>${{p['体质承压指数']}}</b>（${{p['承压等级']}}；单日 ${{p['单日承压范围']}}）<br>`
     + `五运六气：${{p['五运六气']}}<br>`
     + `五行占比：${{els}}<br>`
     + `寒热燥湿：${{p['寒热倾向']}}（${{p['寒热分值']}}） / ${{p['燥湿倾向']}}（${{p['燥湿分值']}}）<br>`
@@ -384,7 +455,7 @@ def export_timeline_obsidian_md(
     )
 
     rows_md = "\n".join(
-        f"| {p['时间标签']} | {p['大运']} | {p['体质承压指数']}（{p['承压等级']}） | {p['寒热分值']} / {p['燥湿分值']} | {p['调候到位分']} | {'、'.join(p['核心机制'][:4]) or '平和'} |"
+        f"| {p['时间标签']} | {p['大运']} | {p['体质承压指数']}（{p['承压等级']}） | {p['单日承压范围']} | {p['寒热分值']} / {p['燥湿分值']} | {p['调候到位分']} | {'、'.join(p['核心机制'][:4]) or '平和'} |"
         for p in points
     )
 
@@ -397,6 +468,7 @@ def export_timeline_obsidian_md(
 > - **最寒湿期**：{summary['最寒湿期']}
 > - **最炎燥期**：{summary['最炎燥期']}
 > - **最佳调候通关窗口**：{summary['最佳调候通关窗口']}
+> - **口径**：{series_data['采样口径']}
 
 ## 体质承压指数走势
 
@@ -421,8 +493,8 @@ xychart-beta
 
 ## 明细表
 
-| 时间 | 大运 | 承压指数 | 寒热 / 燥湿 | 调候到位 | 核心机制 |
-| :--- | :--- | :---: | :---: | :---: | :--- |
+| 时间 | 大运 | 承压指数 | 单日范围 | 寒热 / 燥湿 | 调候到位 | 核心机制 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 {rows_md}
 """
     span = f"{series_data['起始年份']}-{series_data['结束年份']}"

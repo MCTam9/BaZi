@@ -332,7 +332,7 @@ def map_fortune_timeline(
 ) -> str:
     """
     映射命主在一段时间内的运势、五行消长、寒热燥湿双轴与体质承压曲线。
-    granularity 支持“年”（跨度最多 30 年）或“月”（跨度最多 3 年）。
+    granularity 支持“年”（跨度最多 30 年）或“月”（跨度最多 3 年），各点均为逐日均值；相差数分属正常波动，不可据此断定某年某月更好。
     export_chart=True 时自动导出纯离线交互式 SVG HTML 看板与 Obsidian Mermaid 曲线笔记。
     """
     conn = _boot_db()
@@ -381,7 +381,7 @@ def log_life_event(
     sync_obsidian: bool = True,
     location: str = "",
 ) -> str:
-    """记录个人真实事件或身体症状（验案），自动绑定当日岁运、五运六气与五行机制，并同步生成 Obsidian 笔记。event_date 带时刻且事发地不是当前所在地时，须填 location。"""
+    """记录个人真实事件或身体症状（验案），自动绑定当日岁运、五运六气与五行机制，并同步生成 Obsidian 笔记。event_date 带时刻且事发地不是当前所在地时，须填 location。若所记为持续数周以上的状态而无确切日期，tags 须含“持续状态”，该条不参与按日校准。"""
     conn = _boot_db()
     try:
         prof = get_profile(conn, profile_name)

@@ -1,6 +1,7 @@
 """阶段 4–6 单元测试与 14 组黄金回归测试集（tests/golden_cases.json）。"""
 
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 from bazi_tcm.calibration import calibrate_schools_for_profile
@@ -9,6 +10,7 @@ from bazi_tcm.db import (
     get_connection,
     init_db,
     insert_life_event,
+    query_similar_life_events,
     save_profile,
 )
 from bazi_tcm.elemental_engine import analyze_elemental_mechanics
@@ -16,6 +18,7 @@ from bazi_tcm.knowledge_graph import expand_elemental_web, seed_knowledge_base
 from bazi_tcm.qiongtong_shensha import QIONGTONG_TIAOHOU_TABLE
 from bazi_tcm.tcm_safety import check_tcm_safety, scan_passages_safety
 from bazi_tcm.timeline_chart import (
+    _sample_probe,
     build_fortune_timeseries,
     export_timeline_html,
     export_timeline_obsidian_md,
@@ -36,11 +39,24 @@ def test_stage4_fortune_timeline_charts(tmp_path: Path):
     series_mo = build_fortune_timeseries(natal, 2026, 2026, granularity="月")
     assert len(series_mo["时间序列"]) == 12
 
+    # 年、月读数均为逐日均值，不以单日代表整段时间
+    daily = [_sample_probe(natal, (date(2026, 2, 4) + timedelta(i)).isoformat()) for i in range(365)]
+    assert {d["流年"] for d in daily} == {"丙午"}
+    pt_2026 = series_yr["时间序列"][2]
+    assert pt_2026["体质承压指数"] == round(sum(d["体质承压指数"] for d in daily) / 365, 1)
+    assert pt_2026["查询锚点"] == "2026-02-04 至 2027-02-03（365 日均值）"
+    aug = [d["体质承压指数"] for d in daily if d["流月"] == "丙申"]
+    pt_aug = series_mo["时间序列"][7]
+    assert pt_aug["体质承压指数"] == round(sum(aug) / len(aug), 1)
+    assert pt_aug["单日承压范围"] == f"{min(aug)}–{max(aug)}"
+    assert not any("流月" in ev or "流日" in ev for ev in pt_2026["关键脉冲事件"])
+
     vault = tmp_path / "vault"
     html_path = export_timeline_html("测试命主", series_yr, vault_path=vault)
     md_path = export_timeline_obsidian_md("测试命主", series_yr, vault_path=vault)
     assert html_path.exists() and "<svg" in html_path.read_text(encoding="utf-8")
     md_text = md_path.read_text(encoding="utf-8")
+    assert "逐日均值" in md_text
     assert md_path.exists() and "xychart-beta" in md_text and "类型: \"命理推演\"" in md_text
 
 
@@ -113,6 +129,16 @@ def test_stage6_school_calibration(tmp_path: Path):
     # 扶阳派或调候派或盲派应名列前茅
     top_names = [r["流派"] for r in cal["各流派历史吻合度排行"][:4]]
     assert any(s in top_names for s in ("扶阳派", "调候派", "盲派"))
+
+    # 持续状态的日期只是录入日：不计入校准，也只能按流年比对
+    insert_life_event(
+        conn, profile_name="校准命主", event_date="2026-12-29", title="全年忙碌", category="事业", description="全年工作量大。",
+        tags=["持续状态"], transit_ganzhi="大运庚戌 流年丙午 流月庚子 流日丁丑", wuyun_summary="", mechanisms=["金克木"],
+    )
+    assert calibrate_schools_for_profile(conn, "校准命主")["历史验案总数"] == 5
+    titles = lambda tokens: [e["标题"] for e in query_similar_life_events(conn, "校准命主", ["金克木"], tokens)]
+    assert "全年忙碌" in titles(["丙午"])
+    assert "全年忙碌" not in titles(["庚子", "丁丑"])
     conn.close()
 
 

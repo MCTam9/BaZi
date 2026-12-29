@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from .calendar_engine import calculate_natal_chart, calculate_transit_pillars
-from .db import get_profile
+from .db import ONGOING_TAG, get_profile
 from .elemental_engine import analyze_elemental_mechanics
 from .wuyun_liuqi import calculate_wuyun_liuqi
 
@@ -134,6 +134,7 @@ def calibrate_schools_for_profile(
         "SELECT * FROM life_events WHERE profile_name = ? ORDER BY event_date ASC",
         (profile_name,),
     ).fetchall()
+    rows = [r for r in rows if ONGOING_TAG not in json.loads(r["tags_json"])]  # 无确切日期者不能按日校准
     total = len(rows)
     if total == 0:
         return {
